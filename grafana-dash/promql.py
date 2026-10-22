@@ -1,0 +1,174 @@
+"""PromQL for the Splash LLM inference server's `splash_*` metrics.
+
+Every expression here is deliberately built through a named helper so the
+dashboard code reads as intent ("submitted requests per minute") rather than
+as repeated PromQL strings.
+"""
+
+# Fixed window used for counter and histogram rates.
+ONE_MINUTE = "[1m]"
+
+# --- Counters (always end in `_total`) -----------------------------------------
+REQUESTS_SUBMITTED_TOTAL = "splash_requests_submitted_total"
+REQUESTS_COMPLETED_TOTAL = "splash_requests_completed_total"
+REQUESTS_FAILED_TOTAL = "splash_requests_failed_total"
+REQUESTS_CANCELLED_TOTAL = "splash_requests_cancelled_total"
+
+DECODE_OUTPUT_TOKENS_TOTAL = "splash_decode_output_tokens_total"
+DECODE_WALL_MILLISECONDS_TOTAL = "splash_decode_wall_milliseconds_total"
+PREFILL_INPUT_TOKENS_TOTAL = "splash_prefill_input_tokens_total"
+PREFILL_WALL_MILLISECONDS_TOTAL = "splash_prefill_wall_milliseconds_total"
+
+CACHE_HITS_TOTAL = "splash_cache_hits_total"
+CACHE_COLD_MISSES_TOTAL = "splash_cache_cold_misses_total"
+CACHE_REUSED_TOKENS_TOTAL = "splash_cache_reused_tokens_total"
+CACHE_DEDUPLICATED_KV_TOKENS_TOTAL = "splash_cache_deduplicated_kv_tokens_total"
+
+DRAFTED_TOKENS_TOTAL = "splash_drafted_tokens_total"
+ACCEPTED_DRAFT_TOKENS_TOTAL = "splash_accepted_draft_tokens_total"
+DRAFT_CONTEXT_ROWS_TOTAL = "splash_draft_context_materialization_rows_total"
+
+KV_PAGES_MOVED_TOTAL = "splash_kv_pages_moved_total"
+KV_EXTENT_ALLOCATIONS_TOTAL = "splash_kv_extent_allocations_total"
+KV_EXTENT_COMPACTIONS_TOTAL = "splash_kv_extent_compactions_total"
+KV_EXTENT_RELEASES_TOTAL = "splash_kv_extent_releases_total"
+
+STATE_PUBLICATIONS_TOTAL = "splash_state_publications_total"
+STATE_EVICTIONS_TOTAL = "splash_state_evictions_total"
+STATE_IN_USE_EVICTIONS_TOTAL = "splash_state_in_use_evictions_total"
+
+MEMORY_DENIED_RESERVATIONS_TOTAL = "splash_memory_denied_reservations_total"
+CAPACITY_FAILURES_TOTAL = "splash_capacity_failures_total"
+
+SCHEDULER_DECODE_BATCHES_TOTAL = "splash_scheduler_decode_batches_total"
+SCHEDULER_PREFILL_BATCHES_TOTAL = "splash_scheduler_prefill_batches_total"
+
+# --- Gauges (instantaneous values: counts, bytes, already-computed percentiles)
+PREFILL_TOKENS_PER_SECOND = "splash_prefill_tokens_per_second"
+DECODE_TOKENS_PER_SECOND = "splash_decode_tokens_per_second"
+TTFT_P95_MILLISECONDS = "splash_ttft_p95_milliseconds"
+ITL_P95_MILLISECONDS = "splash_itl_p95_milliseconds"
+DRAFT_ACCEPTANCE_RATIO = "splash_draft_acceptance_ratio"
+KV_EXTENT_COMPACT_MAX_MILLISECONDS = "splash_kv_extent_compact_max_milliseconds"
+
+SCHEDULER_QUEUED = "splash_scheduler_queued"
+FRONTEND_ACTIVE = "splash_frontend_active"
+FRONTEND_WAITING = "splash_frontend_waiting"
+ADMISSION_WAITING_CONCURRENCY = "splash_admission_waiting_concurrency"
+ADMISSION_WAITING_MEMORY = "splash_admission_waiting_memory"
+ADMISSION_HELD_BEHIND_REFUSAL = "splash_admission_held_behind_refusal"
+ADMISSION_RESTORING = "splash_admission_restoring"
+
+MEMORY_CURRENT_BYTES = "splash_memory_current_bytes"
+MEMORY_LIMIT_BYTES = "splash_memory_limit_bytes"
+MEMORY_PEAK_BYTES = "splash_memory_peak_bytes"
+KV_ALLOCATED_BYTES = "splash_kv_allocated_bytes"
+DISK_USED_BYTES = "splash_disk_used_bytes"
+
+KV_PAGES_ALLOCATED = "splash_kv_pages_allocated"
+KV_PAGES_CACHE = "splash_kv_pages_cache"
+KV_FREE_ALLOCATED_PAGES = "splash_kv_free_allocated_pages"
+
+READY = "splash_ready"
+METAL_HEALTHY = "splash_metal_healthy"
+THERMAL_STATE_NOMINAL = 'splash_thermal_state{state="nominal"}'
+
+# --- Histograms (named after their unit, so `<name>_bucket|_count|_sum`) ------
+HTTP_REQUEST_SECONDS = "splash_http_request_seconds"
+HTTP_TTFT_SECONDS = "splash_http_ttft_seconds"
+OUTPUT_INTERVAL_SECONDS = "splash_output_interval_seconds"
+PREPARATION_SECONDS = "splash_preparation_seconds"
+TOKENIZATION_SECONDS = "splash_tokenization_seconds"
+TEMPLATE_SECONDS = "splash_template_seconds"
+GRAMMAR_SECONDS = "splash_grammar_seconds"
+
+# Related histograms read as one distribution.
+PRE_PROCESSING_STAGES = "splash_(preparation|tokenization|template|grammar)_seconds"
+
+
+def counter_rate(counter_total: str) -> str:
+    """Requests, tokens and rows are monotonic counters: always read as a rate."""
+    return f"sum(rate({counter_total}{ONE_MINUTE}))"
+
+
+def gauge(metric: str) -> str:
+    """Gauges are sampled values, so average across the instance's label sets."""
+    return f"avg({metric})"
+
+
+def total_of(*metrics: str) -> str:
+    return " + ".join(gauge(metric) for metric in metrics)
+
+
+def ratio(numerator_total: str, denominator_total: str) -> str:
+    guarded_denominator = f"clamp_min({counter_rate(denominator_total)}, 1)"
+    return f"{counter_rate(numerator_total)} / {guarded_denominator}"
+
+
+def bucket_counts(histogram_seconds: str) -> str:
+    """Cumulative bucket rates; the `le` labels become the heatmap's y axis."""
+    return f"sum by (le) (rate({histogram_seconds}_bucket{ONE_MINUTE}))"
+
+
+def quantile(fraction: float, histogram_seconds: str) -> str:
+    return f"histogram_quantile({fraction}, {bucket_counts(histogram_seconds)})"
+
+
+def summed_bucket_counts(histogram_regex: str) -> str:
+    """Sum related histograms into one distribution view via the `__name__` regex."""
+    return f'sum by (le) (rate({{__name__=~"{histogram_regex}_bucket"}}{ONE_MINUTE}))'
+
+
+def pre_processing_bucket_counts() -> str:
+    """Preparation, tokenization, template and grammar summed into one distribution."""
+    return summed_bucket_counts(PRE_PROCESSING_STAGES)
+
+
+def average_seconds(histogram_seconds: str) -> str:
+    return (
+        f"rate({histogram_seconds}_sum{ONE_MINUTE})"
+        f" / clamp_min(rate({histogram_seconds}_count{ONE_MINUTE}), 1)"
+    )
+
+
+def milliseconds(seconds_expression: str) -> str:
+    """Latency histograms are in seconds; panels display them in milliseconds."""
+    return f"{seconds_expression} * 1000"
+
+
+def milliseconds_per_output_token() -> str:
+    """Decode wall time divided by tokens emitted: the cost of one forward step."""
+    return (
+        f"rate({DECODE_WALL_MILLISECONDS_TOTAL}{ONE_MINUTE})"
+        f" / clamp_min(rate({DECODE_OUTPUT_TOKENS_TOTAL}{ONE_MINUTE}), 1)"
+    )
+
+
+def cache_hit_ratio() -> str:
+    hits = counter_rate(CACHE_HITS_TOTAL)
+    misses = counter_rate(CACHE_COLD_MISSES_TOTAL)
+    return f"{hits} / ({hits} + {misses})"
+
+
+def draft_acceptance_ratio() -> str:
+    return ratio(ACCEPTED_DRAFT_TOKENS_TOTAL, DRAFTED_TOKENS_TOTAL)
+
+
+def queue_depth() -> str:
+    """Requests parked anywhere in the admission or scheduling pipeline."""
+    return total_of(
+        SCHEDULER_QUEUED,
+        FRONTEND_WAITING,
+        ADMISSION_WAITING_CONCURRENCY,
+        ADMISSION_WAITING_MEMORY,
+        ADMISSION_HELD_BEHIND_REFUSAL,
+    )
+
+
+def health_signals() -> str:
+    """Ready, Metal health and thermal state; three means everything is nominal."""
+    return total_of(READY, METAL_HEALTHY, THERMAL_STATE_NOMINAL)
+
+
+def memory_utilization() -> str:
+    return f"avg({MEMORY_CURRENT_BYTES}) / avg({MEMORY_LIMIT_BYTES})"

@@ -1,0 +1,7 @@
+[project]
+name = "grafana-dash"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "grafana-foundation-sdk==0.0.21",
+]
