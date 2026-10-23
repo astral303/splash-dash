@@ -302,7 +302,7 @@ def token_flow_charts() -> list:
                         splash.PREFILL_WALL_MILLISECONDS_TOTAL,
                     )
                 ),
-                "prefill (ema)",
+                f"prefill (EMA {splash.SMOOTHING_ALPHA})",
             ),
             (
                 splash.smoothed(
@@ -311,7 +311,7 @@ def token_flow_charts() -> list:
                         splash.DECODE_WALL_MILLISECONDS_TOTAL,
                     )
                 ),
-                "decode (ema)",
+                f"decode (EMA {splash.SMOOTHING_ALPHA})",
             ),
         ),
         with_series(
