@@ -95,7 +95,7 @@ def trend(title: str, unit: str, expression: str) -> stat.Panel:
         .unit(unit)
         .datasource(PROMETHEUS_DATASOURCE)
         .span(HALF_WIDTH)
-        .height(CHART_HEIGHT)
+        .height(SIGNAL_HEIGHT)
         .reduce_options(panel_options.ReduceDataOptions().calcs(["lastNotNull"]))
         .graph_mode(common.BigValueGraphMode.LINE)
         .color_mode(common.BigValueColorMode.NONE)
@@ -187,8 +187,8 @@ def bucket_snapshot(title: str, description: str, expression: str) -> barchart.P
 
 def capacity_signals() -> list:
     return [
-        signal("Requests submitted", units.RequestsPerSecond, splash.counter_rate(splash.REQUESTS_SUBMITTED_TOTAL)),
-        signal("Requests completed", units.RequestsPerSecond, splash.counter_rate(splash.REQUESTS_COMPLETED_TOTAL)),
+        trend("Prefill tokens/s since start", units.CountsPerSecond, splash.PREFILL_TOKENS_PER_SECOND),
+        trend("Decode tokens/s since start", units.CountsPerSecond, splash.DECODE_TOKENS_PER_SECOND),
         instrument("TTFT p95", units.Milliseconds, splash.gauge(splash.TTFT_P95_MILLISECONDS))
         .min(0)
         .max(20_000)
@@ -264,16 +264,6 @@ def request_traffic_charts() -> list:
 
 def token_flow_charts() -> list:
     return [
-        trend(
-            "Prefill tokens/s since start",
-            units.CountsPerSecond,
-            splash.PREFILL_TOKENS_PER_SECOND,
-        ),
-        trend(
-            "Decode tokens/s since start",
-            units.CountsPerSecond,
-            splash.DECODE_TOKENS_PER_SECOND,
-        ),
         with_series(
             chart(
                 "Token throughput",
