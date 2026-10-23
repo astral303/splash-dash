@@ -43,6 +43,13 @@ ACCEPTANCE_STEPS = [(None, RED), (0.25, YELLOW), (0.5, GREEN)]
 QUEUE_STEPS = [(None, GREEN), (5, YELLOW), (15, RED)]
 HEALTH_STEPS = [(None, RED), (2, YELLOW), (3, GREEN)]
 
+# The acceptance ratio series are drawn over token counts, so their legend names
+# and line patterns are shared with the field overrides that style them.
+ACCEPTANCE_EMA_LEGEND = f"acceptance rate (EMA {splash.SMOOTHING_ALPHA})"
+ACCEPTANCE_WINDOW_LEGEND = f"acceptance rate ({splash.ACCEPTANCE_WINDOW_SECONDS}s)"
+DASHED_RATIO_LINE = common.LineStyle(fill="dash", dash=[10, 10])
+DOTTED_RATIO_LINE = common.LineStyle(fill="dot", dash=[1, 4])
+
 
 def query(expression: str, legend: str, ref_id: str = "A") -> prometheus.Dataquery:
     return prometheus.Dataquery().expr(expression).legend_format(legend).ref_id(ref_id)
@@ -129,7 +136,7 @@ def chart(title: str, description: str, unit: str) -> timeseries.Panel:
         .legend(table_legend())
         .draw_style(common.GraphDrawStyle.LINE)
         .line_width(1)
-        .fill_opacity(20)
+        .fill_opacity(0)
     )
 
 
@@ -140,6 +147,16 @@ def table_legend() -> panel_options.VizLegendOptions:
         .placement(common.LegendPlacement.BOTTOM)
         .show_legend(True)
     )
+
+
+def right_axis_ratio(line_style: common.LineStyle) -> list[dashboard_model.DynamicConfigValue]:
+    """Ratio series get their own axis and a fractional unit; the line pattern
+    keeps them apart from the counts drawn on the left axis."""
+    return [
+        dashboard_model.DynamicConfigValue(id_val="custom.axisPlacement", value=common.AxisPlacement.RIGHT),
+        dashboard_model.DynamicConfigValue(id_val="unit", value=units.PercentUnit),
+        dashboard_model.DynamicConfigValue(id_val="custom.lineStyle", value=line_style),
+    ]
 
 
 def distribution(title: str, description: str) -> heatmap.Panel:
@@ -327,13 +344,18 @@ def token_flow_charts() -> list:
         with_series(
             chart(
                 "Speculative decoding",
-                "Drafted versus accepted tokens and the draft context rows materialised.",
+                "Drafted versus accepted tokens and the draft context rows materialised, "
+                "with the acceptance ratio on its own right axis.",
                 units.Short,
             ),
             (splash.counter_rate(splash.DRAFTED_TOKENS_TOTAL), "drafted"),
             (splash.counter_rate(splash.ACCEPTED_DRAFT_TOKENS_TOTAL), "accepted"),
             (splash.counter_rate(splash.DRAFT_CONTEXT_ROWS_TOTAL), "context rows"),
-        ),
+            (splash.smoothed_acceptance_rate(), ACCEPTANCE_EMA_LEGEND),
+            (splash.acceptance_rate(), ACCEPTANCE_WINDOW_LEGEND),
+        )
+        .override_by_name(ACCEPTANCE_EMA_LEGEND, right_axis_ratio(DASHED_RATIO_LINE))
+        .override_by_name(ACCEPTANCE_WINDOW_LEGEND, right_axis_ratio(DOTTED_RATIO_LINE)),
     ]
 
 

@@ -14,6 +14,10 @@ BURST_WINDOW = "[20s]"
 # Exponential moving average weight for the smoothed throughput series.
 SMOOTHING_ALPHA = 0.2
 
+# Drafts arrive in bursts, so the acceptance ratio needs a shorter window.
+ACCEPTANCE_WINDOW_SECONDS = 10
+ACCEPTANCE_WINDOW = f"[{ACCEPTANCE_WINDOW_SECONDS}s]"
+
 # --- Counters (always end in `_total`) -----------------------------------------
 REQUESTS_SUBMITTED_TOTAL = "splash_requests_submitted_total"
 REQUESTS_COMPLETED_TOTAL = "splash_requests_completed_total"
@@ -167,6 +171,12 @@ def smoothed(expression: str, alpha: float = SMOOTHING_ALPHA) -> str:
     return f"smooth_exponential({expression}, {alpha})"
 
 
+def carried(expression: str) -> str:
+    """MetricsQL's gap filler: an empty window keeps the previous value instead
+    of breaking the line."""
+    return f"keep_last_value({expression})"
+
+
 def milliseconds_per_output_token() -> str:
     """Decode wall time divided by tokens emitted: the cost of one forward step."""
     return (
@@ -183,6 +193,28 @@ def cache_hit_ratio() -> str:
 
 def draft_acceptance_ratio() -> str:
     return ratio(ACCEPTED_DRAFT_TOKENS_TOTAL, DRAFTED_TOKENS_TOTAL)
+
+
+def _acceptance_ratio(aggregator: str, window: str = ACCEPTANCE_WINDOW) -> str:
+    """Accepted draft tokens over drafted tokens inside one window. The `> 0`
+    guard drops windows where nothing was drafted."""
+    return (
+        f"{aggregator}({ACCEPTED_DRAFT_TOKENS_TOTAL}{window})"
+        f" / ({aggregator}({DRAFTED_TOKENS_TOTAL}{window}) > 0)"
+    )
+
+
+def acceptance_rate() -> str:
+    """Draft acceptance over one 10s window. `increase()` counts the real
+    per-sample increments, so a counter reset cannot inflate the ratio."""
+    return _acceptance_ratio("increase")
+
+
+def smoothed_acceptance_rate() -> str:
+    """Acceptance trend: `rate()` extrapolates across the sampling step so the
+    moving average has something to smooth, and empty draft windows carry the
+    last value rather than dropping out."""
+    return carried(smoothed(_acceptance_ratio("rate")))
 
 
 def queue_depth() -> str:
