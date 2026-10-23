@@ -29,6 +29,10 @@ OUTPUT_PATH = OUTPUT_DIR / "splash-llm-inference-dashboard.json"
 PROMETHEUS_DATASOURCE = common.DataSourceRef(type_val="prometheus", uid="Prometheus")
 QUERY_REFERENCE_IDS = "ABCDE"
 
+# Grafana's unit registry has no token/sec entry; an unrecognised unit id is
+# used verbatim as the value's suffix, so token rates can name their own unit.
+TOKENS_PER_SECOND_UNIT = "tok/s"
+
 FULL_WIDTH = 12
 HALF_WIDTH = 6
 CHART_HEIGHT = 8
@@ -212,8 +216,8 @@ def bucket_snapshot(title: str, description: str, expression: str) -> barchart.P
 
 def capacity_signals() -> list:
     return [
-        trend("Prefill tokens/s since start", units.CountsPerSecond, splash.PREFILL_TOKENS_PER_SECOND),
-        trend("Decode tokens/s since start", units.CountsPerSecond, splash.DECODE_TOKENS_PER_SECOND),
+        trend("Prefill tokens/s since start", TOKENS_PER_SECOND_UNIT, splash.PREFILL_TOKENS_PER_SECOND),
+        trend("Decode tokens/s since start", TOKENS_PER_SECOND_UNIT, splash.DECODE_TOKENS_PER_SECOND),
         instrument("TTFT p95", units.Milliseconds, splash.gauge(splash.TTFT_P95_MILLISECONDS))
         .min(0)
         .max(20_000)
@@ -294,7 +298,7 @@ def token_flow_charts() -> list:
                 "Token throughput",
                 "Tokens per wall-clock second spent prefilling or decoding, over 20s, "
                 "the dashed ema pair smoothing burst-to-burst jitter.",
-                units.CountsPerSecond,
+                TOKENS_PER_SECOND_UNIT,
             ),
             (
                 splash.average_tokens_per_wall_second(
