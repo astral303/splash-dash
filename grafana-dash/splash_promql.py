@@ -177,6 +177,12 @@ def carried(expression: str) -> str:
     return f"keep_last_value({expression})"
 
 
+def smoothed_throughput(tokens_total: str, wall_milliseconds_total: str) -> str:
+    """Throughput trend: smoothed, and the work-free windows that the `> 0`
+    guard drops are carried over rather than left as gaps in the line."""
+    return carried(smoothed(average_tokens_per_wall_second(tokens_total, wall_milliseconds_total)))
+
+
 def milliseconds_per_output_token() -> str:
     """Decode wall time divided by tokens emitted: the cost of one forward step."""
     return (

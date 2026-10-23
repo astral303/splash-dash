@@ -43,12 +43,14 @@ ACCEPTANCE_STEPS = [(None, RED), (0.25, YELLOW), (0.5, GREEN)]
 QUEUE_STEPS = [(None, GREEN), (5, YELLOW), (15, RED)]
 HEALTH_STEPS = [(None, RED), (2, YELLOW), (3, GREEN)]
 
-# The acceptance ratio series are drawn over token counts, so their legend names
-# and line patterns are shared with the field overrides that style them.
+# Smoothed series are drawn dashed, and their legend names are shared with the
+# field overrides that style them so label and style cannot drift apart.
+PREFILL_EMA_LEGEND = f"prefill (EMA {splash.SMOOTHING_ALPHA})"
+DECODE_EMA_LEGEND = f"decode (EMA {splash.SMOOTHING_ALPHA})"
 ACCEPTANCE_EMA_LEGEND = f"acceptance rate (EMA {splash.SMOOTHING_ALPHA})"
 ACCEPTANCE_WINDOW_LEGEND = f"acceptance rate ({splash.ACCEPTANCE_WINDOW_SECONDS}s)"
-DASHED_RATIO_LINE = common.LineStyle(fill="dash", dash=[10, 10])
-DOTTED_RATIO_LINE = common.LineStyle(fill="dot", dash=[1, 4])
+DASHED_LINE = common.LineStyle(fill="dash", dash=[10, 10])
+DOTTED_LINE = common.LineStyle(fill="dot", dash=[1, 4])
 
 
 def query(expression: str, legend: str, ref_id: str = "A") -> prometheus.Dataquery:
@@ -149,13 +151,19 @@ def table_legend() -> panel_options.VizLegendOptions:
     )
 
 
+def line_pattern(style: common.LineStyle) -> list[dashboard_model.DynamicConfigValue]:
+    """One override property: a line pattern, for series colour cannot separate
+    from their neighbours."""
+    return [dashboard_model.DynamicConfigValue(id_val="custom.lineStyle", value=style)]
+
+
 def right_axis_ratio(line_style: common.LineStyle) -> list[dashboard_model.DynamicConfigValue]:
     """Ratio series get their own axis and a fractional unit; the line pattern
     keeps them apart from the counts drawn on the left axis."""
     return [
         dashboard_model.DynamicConfigValue(id_val="custom.axisPlacement", value=common.AxisPlacement.RIGHT),
         dashboard_model.DynamicConfigValue(id_val="unit", value=units.PercentUnit),
-        dashboard_model.DynamicConfigValue(id_val="custom.lineStyle", value=line_style),
+        *line_pattern(line_style),
     ]
 
 
@@ -284,8 +292,8 @@ def token_flow_charts() -> list:
         with_series(
             chart(
                 "Token throughput",
-                "Tokens per wall-clock second spent prefilling or decoding, over 20s; "
-                "the ema pair smooths burst-to-burst jitter.",
+                "Tokens per wall-clock second spent prefilling or decoding, over 20s, "
+                "the dashed ema pair smoothing burst-to-burst jitter.",
                 units.CountsPerSecond,
             ),
             (
@@ -303,24 +311,22 @@ def token_flow_charts() -> list:
                 "decode (20s)",
             ),
             (
-                splash.smoothed(
-                    splash.average_tokens_per_wall_second(
-                        splash.PREFILL_INPUT_TOKENS_TOTAL,
-                        splash.PREFILL_WALL_MILLISECONDS_TOTAL,
-                    )
+                splash.smoothed_throughput(
+                    splash.PREFILL_INPUT_TOKENS_TOTAL,
+                    splash.PREFILL_WALL_MILLISECONDS_TOTAL,
                 ),
-                f"prefill (EMA {splash.SMOOTHING_ALPHA})",
+                PREFILL_EMA_LEGEND,
             ),
             (
-                splash.smoothed(
-                    splash.average_tokens_per_wall_second(
-                        splash.DECODE_OUTPUT_TOKENS_TOTAL,
-                        splash.DECODE_WALL_MILLISECONDS_TOTAL,
-                    )
+                splash.smoothed_throughput(
+                    splash.DECODE_OUTPUT_TOKENS_TOTAL,
+                    splash.DECODE_WALL_MILLISECONDS_TOTAL,
                 ),
-                f"decode (EMA {splash.SMOOTHING_ALPHA})",
+                DECODE_EMA_LEGEND,
             ),
-        ),
+        )
+        .override_by_name(PREFILL_EMA_LEGEND, line_pattern(DASHED_LINE))
+        .override_by_name(DECODE_EMA_LEGEND, line_pattern(DASHED_LINE)),
         with_series(
             chart(
                 "KV cache reuse",
@@ -354,8 +360,8 @@ def token_flow_charts() -> list:
             (splash.smoothed_acceptance_rate(), ACCEPTANCE_EMA_LEGEND),
             (splash.acceptance_rate(), ACCEPTANCE_WINDOW_LEGEND),
         )
-        .override_by_name(ACCEPTANCE_EMA_LEGEND, right_axis_ratio(DASHED_RATIO_LINE))
-        .override_by_name(ACCEPTANCE_WINDOW_LEGEND, right_axis_ratio(DOTTED_RATIO_LINE)),
+        .override_by_name(ACCEPTANCE_EMA_LEGEND, right_axis_ratio(DASHED_LINE))
+        .override_by_name(ACCEPTANCE_WINDOW_LEGEND, right_axis_ratio(DOTTED_LINE)),
     ]
 
 
