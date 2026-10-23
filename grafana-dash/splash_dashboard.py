@@ -19,7 +19,7 @@ from grafana_foundation_sdk.models import heatmap as heatmap_model
 from grafana_foundation_sdk.models import prometheus as prometheus_model
 from grafana_foundation_sdk.models import units
 
-import promql
+import splash_promql as splash
 
 
 OUTPUT_DIR = Path(__file__).with_name("target")
@@ -170,26 +170,26 @@ def bucket_snapshot(title: str, description: str, expression: str) -> barchart.P
 
 def capacity_signals() -> list:
     return [
-        signal("Requests submitted", units.RequestsPerSecond, promql.counter_rate(promql.REQUESTS_SUBMITTED_TOTAL)),
-        signal("Requests completed", units.RequestsPerSecond, promql.counter_rate(promql.REQUESTS_COMPLETED_TOTAL)),
-        instrument("TTFT p95", units.Milliseconds, promql.gauge(promql.TTFT_P95_MILLISECONDS))
+        signal("Requests submitted", units.RequestsPerSecond, splash.counter_rate(splash.REQUESTS_SUBMITTED_TOTAL)),
+        signal("Requests completed", units.RequestsPerSecond, splash.counter_rate(splash.REQUESTS_COMPLETED_TOTAL)),
+        instrument("TTFT p95", units.Milliseconds, splash.gauge(splash.TTFT_P95_MILLISECONDS))
         .min(0)
         .max(20_000)
         .thresholds(colored_thresholds(TTFT_STEPS)),
-        instrument("ITL p95", units.Milliseconds, promql.gauge(promql.ITL_P95_MILLISECONDS))
+        instrument("ITL p95", units.Milliseconds, splash.gauge(splash.ITL_P95_MILLISECONDS))
         .min(0)
         .max(100)
         .thresholds(colored_thresholds(ITL_STEPS)),
-        signal("KV cache hit ratio", units.PercentUnit, promql.cache_hit_ratio()),
-        instrument("Draft acceptance ratio", units.PercentUnit, promql.gauge(promql.DRAFT_ACCEPTANCE_RATIO))
+        signal("KV cache hit ratio", units.PercentUnit, splash.cache_hit_ratio()),
+        instrument("Draft acceptance ratio", units.PercentUnit, splash.gauge(splash.DRAFT_ACCEPTANCE_RATIO))
         .min(0)
         .max(1)
         .thresholds(colored_thresholds(ACCEPTANCE_STEPS)),
-        instrument("Requests waiting", units.Short, promql.queue_depth())
+        instrument("Requests waiting", units.Short, splash.queue_depth())
         .min(0)
         .max(20)
         .thresholds(colored_thresholds(QUEUE_STEPS)),
-        instrument("Health signals", units.Short, promql.health_signals())
+        instrument("Health signals", units.Short, splash.health_signals())
         .min(0)
         .max(3)
         .thresholds(colored_thresholds(HEALTH_STEPS)),
@@ -204,10 +204,10 @@ def request_traffic_charts() -> list:
                 "Submitted, completed, failed and cancelled requests per minute.",
                 units.RequestsPerSecond,
             ),
-            (promql.counter_rate(promql.REQUESTS_SUBMITTED_TOTAL), "submitted"),
-            (promql.counter_rate(promql.REQUESTS_COMPLETED_TOTAL), "completed"),
-            (promql.counter_rate(promql.REQUESTS_FAILED_TOTAL), "failed"),
-            (promql.counter_rate(promql.REQUESTS_CANCELLED_TOTAL), "cancelled"),
+            (splash.counter_rate(splash.REQUESTS_SUBMITTED_TOTAL), "submitted"),
+            (splash.counter_rate(splash.REQUESTS_COMPLETED_TOTAL), "completed"),
+            (splash.counter_rate(splash.REQUESTS_FAILED_TOTAL), "failed"),
+            (splash.counter_rate(splash.REQUESTS_CANCELLED_TOTAL), "cancelled"),
         ),
         with_series(
             chart(
@@ -215,10 +215,10 @@ def request_traffic_charts() -> list:
                 "End-to-end HTTP duration from splash_http_request_seconds buckets.",
                 units.Seconds,
             ),
-            (promql.quantile(0.5, promql.HTTP_REQUEST_SECONDS), "p50"),
-            (promql.quantile(0.9, promql.HTTP_REQUEST_SECONDS), "p90"),
-            (promql.quantile(0.99, promql.HTTP_REQUEST_SECONDS), "p99"),
-            (promql.average_seconds(promql.HTTP_REQUEST_SECONDS), "mean"),
+            (splash.quantile(0.5, splash.HTTP_REQUEST_SECONDS), "p50"),
+            (splash.quantile(0.9, splash.HTTP_REQUEST_SECONDS), "p90"),
+            (splash.quantile(0.99, splash.HTTP_REQUEST_SECONDS), "p99"),
+            (splash.average_seconds(splash.HTTP_REQUEST_SECONDS), "mean"),
         ),
         with_series(
             chart(
@@ -226,10 +226,10 @@ def request_traffic_charts() -> list:
                 "TTFT percentiles from the HTTP histogram, with the server's own p95 gauge for comparison.",
                 units.Milliseconds,
             ),
-            (promql.milliseconds(promql.quantile(0.5, promql.HTTP_TTFT_SECONDS)), "p50"),
-            (promql.milliseconds(promql.quantile(0.9, promql.HTTP_TTFT_SECONDS)), "p90"),
-            (promql.milliseconds(promql.quantile(0.99, promql.HTTP_TTFT_SECONDS)), "p99"),
-            (promql.gauge(promql.TTFT_P95_MILLISECONDS), "p95 (server gauge)"),
+            (splash.milliseconds(splash.quantile(0.5, splash.HTTP_TTFT_SECONDS)), "p50"),
+            (splash.milliseconds(splash.quantile(0.9, splash.HTTP_TTFT_SECONDS)), "p90"),
+            (splash.milliseconds(splash.quantile(0.99, splash.HTTP_TTFT_SECONDS)), "p99"),
+            (splash.gauge(splash.TTFT_P95_MILLISECONDS), "p95 (server gauge)"),
         ),
         with_series(
             chart(
@@ -237,10 +237,10 @@ def request_traffic_charts() -> list:
                 "Inter-token latency from splash_output_interval_seconds buckets.",
                 units.Milliseconds,
             ),
-            (promql.milliseconds(promql.quantile(0.5, promql.OUTPUT_INTERVAL_SECONDS)), "p50"),
-            (promql.milliseconds(promql.quantile(0.9, promql.OUTPUT_INTERVAL_SECONDS)), "p90"),
-            (promql.milliseconds(promql.quantile(0.99, promql.OUTPUT_INTERVAL_SECONDS)), "p99"),
-            (promql.gauge(promql.ITL_P95_MILLISECONDS), "p95 (server gauge)"),
+            (splash.milliseconds(splash.quantile(0.5, splash.OUTPUT_INTERVAL_SECONDS)), "p50"),
+            (splash.milliseconds(splash.quantile(0.9, splash.OUTPUT_INTERVAL_SECONDS)), "p90"),
+            (splash.milliseconds(splash.quantile(0.99, splash.OUTPUT_INTERVAL_SECONDS)), "p99"),
+            (splash.gauge(splash.ITL_P95_MILLISECONDS), "p95 (server gauge)"),
         ),
     ]
 
@@ -253,10 +253,10 @@ def token_flow_charts() -> list:
                 "Server-side token rates alongside the underlying token counters.",
                 units.RequestsPerSecond,
             ),
-            (promql.gauge(promql.PREFILL_TOKENS_PER_SECOND), "prefill"),
-            (promql.gauge(promql.DECODE_TOKENS_PER_SECOND), "decode"),
-            (promql.counter_rate(promql.PREFILL_INPUT_TOKENS_TOTAL), "prefill input"),
-            (promql.counter_rate(promql.DECODE_OUTPUT_TOKENS_TOTAL), "decode output"),
+            (splash.gauge(splash.PREFILL_TOKENS_PER_SECOND), "prefill"),
+            (splash.gauge(splash.DECODE_TOKENS_PER_SECOND), "decode"),
+            (splash.counter_rate(splash.PREFILL_INPUT_TOKENS_TOTAL), "prefill input"),
+            (splash.counter_rate(splash.DECODE_OUTPUT_TOKENS_TOTAL), "decode output"),
         ),
         with_series(
             chart(
@@ -264,9 +264,9 @@ def token_flow_charts() -> list:
                 "Tokens served from the KV cache versus the cold work they replaced.",
                 units.Short,
             ),
-            (promql.counter_rate(promql.CACHE_REUSED_TOKENS_TOTAL), "reused tokens"),
-            (promql.counter_rate(promql.CACHE_DEDUPLICATED_KV_TOKENS_TOTAL), "deduplicated kv tokens"),
-            (promql.counter_rate(promql.CACHE_COLD_MISSES_TOTAL), "cold misses"),
+            (splash.counter_rate(splash.CACHE_REUSED_TOKENS_TOTAL), "reused tokens"),
+            (splash.counter_rate(splash.CACHE_DEDUPLICATED_KV_TOKENS_TOTAL), "deduplicated kv tokens"),
+            (splash.counter_rate(splash.CACHE_COLD_MISSES_TOTAL), "cold misses"),
         ),
         with_series(
             chart(
@@ -274,9 +274,9 @@ def token_flow_charts() -> list:
                 "Wall-clock milliseconds per emitted token, plus the stage wall clocks.",
                 units.Milliseconds,
             ),
-            (promql.milliseconds_per_output_token(), "ms per token"),
-            (promql.counter_rate(promql.DECODE_WALL_MILLISECONDS_TOTAL), "decode wall"),
-            (promql.counter_rate(promql.PREFILL_WALL_MILLISECONDS_TOTAL), "prefill wall"),
+            (splash.milliseconds_per_output_token(), "ms per token"),
+            (splash.counter_rate(splash.DECODE_WALL_MILLISECONDS_TOTAL), "decode wall"),
+            (splash.counter_rate(splash.PREFILL_WALL_MILLISECONDS_TOTAL), "prefill wall"),
         ),
         with_series(
             chart(
@@ -284,9 +284,9 @@ def token_flow_charts() -> list:
                 "Drafted versus accepted tokens and the draft context rows materialised.",
                 units.Short,
             ),
-            (promql.counter_rate(promql.DRAFTED_TOKENS_TOTAL), "drafted"),
-            (promql.counter_rate(promql.ACCEPTED_DRAFT_TOKENS_TOTAL), "accepted"),
-            (promql.counter_rate(promql.DRAFT_CONTEXT_ROWS_TOTAL), "context rows"),
+            (splash.counter_rate(splash.DRAFTED_TOKENS_TOTAL), "drafted"),
+            (splash.counter_rate(splash.ACCEPTED_DRAFT_TOKENS_TOTAL), "accepted"),
+            (splash.counter_rate(splash.DRAFT_CONTEXT_ROWS_TOTAL), "context rows"),
         ),
     ]
 
@@ -299,10 +299,10 @@ def kv_and_admission_charts() -> list:
                 "Process, KV cache and disk footprint of the inference server.",
                 units.BytesIEC,
             ),
-            (promql.gauge(promql.MEMORY_CURRENT_BYTES), "process"),
-            (promql.gauge(promql.MEMORY_PEAK_BYTES), "process peak"),
-            (promql.gauge(promql.KV_ALLOCATED_BYTES), "kv allocated"),
-            (promql.gauge(promql.DISK_USED_BYTES), "disk used"),
+            (splash.gauge(splash.MEMORY_CURRENT_BYTES), "process"),
+            (splash.gauge(splash.MEMORY_PEAK_BYTES), "process peak"),
+            (splash.gauge(splash.KV_ALLOCATED_BYTES), "kv allocated"),
+            (splash.gauge(splash.DISK_USED_BYTES), "disk used"),
         ),
         with_series(
             chart(
@@ -310,10 +310,10 @@ def kv_and_admission_charts() -> list:
                 "Maintenance work on the KV allocator: moves, allocations, compactions, releases.",
                 units.Short,
             ),
-            (promql.counter_rate(promql.KV_PAGES_MOVED_TOTAL), "pages moved"),
-            (promql.counter_rate(promql.KV_EXTENT_ALLOCATIONS_TOTAL), "allocations"),
-            (promql.counter_rate(promql.KV_EXTENT_COMPACTIONS_TOTAL), "compactions"),
-            (promql.counter_rate(promql.KV_EXTENT_RELEASES_TOTAL), "releases"),
+            (splash.counter_rate(splash.KV_PAGES_MOVED_TOTAL), "pages moved"),
+            (splash.counter_rate(splash.KV_EXTENT_ALLOCATIONS_TOTAL), "allocations"),
+            (splash.counter_rate(splash.KV_EXTENT_COMPACTIONS_TOTAL), "compactions"),
+            (splash.counter_rate(splash.KV_EXTENT_RELEASES_TOTAL), "releases"),
         ),
         with_series(
             chart(
@@ -321,9 +321,9 @@ def kv_and_admission_charts() -> list:
                 "Published, evicted and live entries in the shared state store.",
                 units.Short,
             ),
-            (promql.counter_rate(promql.STATE_PUBLICATIONS_TOTAL), "publications"),
-            (promql.counter_rate(promql.STATE_EVICTIONS_TOTAL), "evictions"),
-            (promql.counter_rate(promql.STATE_IN_USE_EVICTIONS_TOTAL), "in-use evictions"),
+            (splash.counter_rate(splash.STATE_PUBLICATIONS_TOTAL), "publications"),
+            (splash.counter_rate(splash.STATE_EVICTIONS_TOTAL), "evictions"),
+            (splash.counter_rate(splash.STATE_IN_USE_EVICTIONS_TOTAL), "in-use evictions"),
         ),
         with_series(
             chart(
@@ -331,12 +331,12 @@ def kv_and_admission_charts() -> list:
                 "Requests waiting on admission, plus capacity denials and scheduler batches.",
                 units.Short,
             ),
-            (promql.queue_depth(), "waiting"),
-            (promql.gauge(promql.ADMISSION_RESTORING), "restoring"),
-            (promql.counter_rate(promql.CAPACITY_FAILURES_TOTAL), "capacity failures"),
-            (promql.counter_rate(promql.MEMORY_DENIED_RESERVATIONS_TOTAL), "denied reservations"),
-            (promql.counter_rate(promql.SCHEDULER_DECODE_BATCHES_TOTAL), "decode batches"),
-            (promql.counter_rate(promql.SCHEDULER_PREFILL_BATCHES_TOTAL), "prefill batches"),
+            (splash.queue_depth(), "waiting"),
+            (splash.gauge(splash.ADMISSION_RESTORING), "restoring"),
+            (splash.counter_rate(splash.CAPACITY_FAILURES_TOTAL), "capacity failures"),
+            (splash.counter_rate(splash.MEMORY_DENIED_RESERVATIONS_TOTAL), "denied reservations"),
+            (splash.counter_rate(splash.SCHEDULER_DECODE_BATCHES_TOTAL), "decode batches"),
+            (splash.counter_rate(splash.SCHEDULER_PREFILL_BATCHES_TOTAL), "prefill batches"),
         ),
     ]
 
@@ -348,38 +348,38 @@ def histogram_panels() -> list:
                 "Request duration buckets",
                 "Cumulative `le` buckets over time; the y axis reads as a CDF.",
             ),
-            promql.bucket_counts(promql.HTTP_REQUEST_SECONDS),
+            splash.bucket_counts(splash.HTTP_REQUEST_SECONDS),
         ),
         with_distributions(
             distribution(
                 "Time to first token buckets",
                 "TTFT distribution; watch for the hot band migrating to larger buckets.",
             ),
-            promql.bucket_counts(promql.HTTP_TTFT_SECONDS),
+            splash.bucket_counts(splash.HTTP_TTFT_SECONDS),
         ),
         with_distributions(
             distribution(
                 "Output interval buckets",
                 "Nearly every interval sits in the 50ms bucket, which shows as one band.",
             ),
-            promql.bucket_counts(promql.OUTPUT_INTERVAL_SECONDS),
+            splash.bucket_counts(splash.OUTPUT_INTERVAL_SECONDS),
         ),
         with_distributions(
             distribution(
                 "Pre-processing buckets",
                 "Preparation, tokenization, template and grammar summed into one distribution.",
             ),
-            promql.pre_processing_bucket_counts(),
+            splash.pre_processing_bucket_counts(),
         ),
         bucket_snapshot(
             "TTFT bucket counts (last 1m)",
             "One bar per upper bound; `_bucket` is cumulative, so bars form a CDF.",
-            promql.bucket_counts(promql.HTTP_TTFT_SECONDS),
+            splash.bucket_counts(splash.HTTP_TTFT_SECONDS),
         ),
         bucket_snapshot(
             "Request duration bucket counts (last 1m)",
             "One bar per upper bound; the last bar is the total request count.",
-            promql.bucket_counts(promql.HTTP_REQUEST_SECONDS),
+            splash.bucket_counts(splash.HTTP_REQUEST_SECONDS),
         ),
     ]
 
