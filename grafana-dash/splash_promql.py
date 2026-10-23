@@ -8,6 +8,9 @@ as repeated PromQL strings.
 # Fixed window used for counter and histogram rates.
 ONE_MINUTE = "[1m]"
 
+# Short window: bursty generation averages away inside a minute.
+BURST_WINDOW = "[20s]"
+
 # --- Counters (always end in `_total`) -----------------------------------------
 REQUESTS_SUBMITTED_TOTAL = "splash_requests_submitted_total"
 REQUESTS_COMPLETED_TOTAL = "splash_requests_completed_total"
@@ -134,6 +137,21 @@ def average_seconds(histogram_seconds: str) -> str:
 def milliseconds(seconds_expression: str) -> str:
     """Latency histograms are in seconds; panels display them in milliseconds."""
     return f"{seconds_expression} * 1000"
+
+
+def average_tokens_per_wall_second(tokens_total: str, wall_milliseconds_total: str) -> str:
+    """Throughput per wall-clock second the stage actually spent, not per elapsed minute.
+
+    Generation is bursty, so a bare counter rate is smoothed by idle time, while the
+    `*_tokens_per_second` gauges are process averages that barely move on a long-running
+    server. The `> 0` guard on the wall clock drops windows where the stage did no work.
+    """
+    return (
+        f"1000 * ("
+        f"rate({tokens_total}{BURST_WINDOW})"
+        f" / (rate({wall_milliseconds_total}{BURST_WINDOW}) > 0)"
+        ")"
+    )
 
 
 def milliseconds_per_output_token() -> str:

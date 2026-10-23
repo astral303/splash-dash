@@ -86,6 +86,22 @@ def signal(title: str, unit: str, expression: str) -> stat.Panel:
     )
 
 
+def trend(title: str, unit: str, expression: str) -> stat.Panel:
+    """Big value plus a spark line: for sampled values with no natural scale."""
+    return (
+        stat.Panel()
+        .title(title)
+        .unit(unit)
+        .datasource(PROMETHEUS_DATASOURCE)
+        .span(HALF_WIDTH)
+        .height(CHART_HEIGHT)
+        .reduce_options(panel_options.ReduceDataOptions().calcs(["lastNotNull"]))
+        .graph_mode(common.BigValueGraphMode.LINE)
+        .color_mode(common.BigValueColorMode.NONE)
+        .with_target(query(expression, "recent"))
+    )
+
+
 def instrument(title: str, unit: str, expression: str) -> gauge.Panel:
     return (
         gauge.Panel()
@@ -247,16 +263,36 @@ def request_traffic_charts() -> list:
 
 def token_flow_charts() -> list:
     return [
+        trend(
+            "Prefill tokens/s since start",
+            units.CountsPerSecond,
+            splash.PREFILL_TOKENS_PER_SECOND,
+        ),
+        trend(
+            "Decode tokens/s since start",
+            units.CountsPerSecond,
+            splash.DECODE_TOKENS_PER_SECOND,
+        ),
         with_series(
             chart(
                 "Token throughput",
-                "Server-side token rates alongside the underlying token counters.",
-                units.RequestsPerSecond,
+                "Tokens per wall-clock second spent prefilling or decoding, over 20s.",
+                units.CountsPerSecond,
             ),
-            (splash.gauge(splash.PREFILL_TOKENS_PER_SECOND), "prefill"),
-            (splash.gauge(splash.DECODE_TOKENS_PER_SECOND), "decode"),
-            (splash.counter_rate(splash.PREFILL_INPUT_TOKENS_TOTAL), "prefill input"),
-            (splash.counter_rate(splash.DECODE_OUTPUT_TOKENS_TOTAL), "decode output"),
+            (
+                splash.average_tokens_per_wall_second(
+                    splash.PREFILL_INPUT_TOKENS_TOTAL,
+                    splash.PREFILL_WALL_MILLISECONDS_TOTAL,
+                ),
+                "prefill (20s)",
+            ),
+            (
+                splash.average_tokens_per_wall_second(
+                    splash.DECODE_OUTPUT_TOKENS_TOTAL,
+                    splash.DECODE_WALL_MILLISECONDS_TOTAL,
+                ),
+                "decode (20s)",
+            ),
         ),
         with_series(
             chart(
