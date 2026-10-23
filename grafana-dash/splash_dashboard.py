@@ -473,8 +473,8 @@ def histogram_panels() -> list:
 def panel_rows() -> list[tuple[str, list]]:
     return [
         ("Capacity signals", capacity_signals()),
-        ("KV, memory & admission", kv_and_admission_charts()),
         ("Token & cache flow", token_flow_charts()),
+        ("KV, memory & admission", kv_and_admission_charts()),
         ("Request traffic", request_traffic_charts()),
         ("Histogram distributions", histogram_panels()),
     ]
