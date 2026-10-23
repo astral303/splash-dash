@@ -11,6 +11,9 @@ ONE_MINUTE = "[1m]"
 # Short window: bursty generation averages away inside a minute.
 BURST_WINDOW = "[20s]"
 
+# Exponential moving average weight for the smoothed throughput series.
+SMOOTHING_ALPHA = 0.2
+
 # --- Counters (always end in `_total`) -----------------------------------------
 REQUESTS_SUBMITTED_TOTAL = "splash_requests_submitted_total"
 REQUESTS_COMPLETED_TOTAL = "splash_requests_completed_total"
@@ -152,6 +155,16 @@ def average_tokens_per_wall_second(tokens_total: str, wall_milliseconds_total: s
         f" / (rate({wall_milliseconds_total}{BURST_WINDOW}) > 0)"
         ")"
     )
+
+
+def smoothed(expression: str, alpha: float = SMOOTHING_ALPHA) -> str:
+    """Exponential moving average, so step-to-step burst jitter stops hiding the trend.
+
+    `smooth_exponential` is a VictoriaMetrics MetricsQL extension: vanilla
+    Prometheus has no such function, so these series only evaluate against the VM
+    datasource.
+    """
+    return f"smooth_exponential({expression}, {alpha})"
 
 
 def milliseconds_per_output_token() -> str:

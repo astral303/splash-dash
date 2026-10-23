@@ -25,6 +25,7 @@ import splash_promql as splash
 OUTPUT_DIR = Path(__file__).with_name("target")
 OUTPUT_PATH = OUTPUT_DIR / "splash-llm-inference-dashboard.json"
 
+# Grafana talks to the VictoriaMetrics backend through its Prometheus datasource.
 PROMETHEUS_DATASOURCE = common.DataSourceRef(type_val="prometheus", uid="Prometheus")
 QUERY_REFERENCE_IDS = "ABCDE"
 
@@ -276,7 +277,8 @@ def token_flow_charts() -> list:
         with_series(
             chart(
                 "Token throughput",
-                "Tokens per wall-clock second spent prefilling or decoding, over 20s.",
+                "Tokens per wall-clock second spent prefilling or decoding, over 20s; "
+                "the ema pair smooths burst-to-burst jitter.",
                 units.CountsPerSecond,
             ),
             (
@@ -292,6 +294,24 @@ def token_flow_charts() -> list:
                     splash.DECODE_WALL_MILLISECONDS_TOTAL,
                 ),
                 "decode (20s)",
+            ),
+            (
+                splash.smoothed(
+                    splash.average_tokens_per_wall_second(
+                        splash.PREFILL_INPUT_TOKENS_TOTAL,
+                        splash.PREFILL_WALL_MILLISECONDS_TOTAL,
+                    )
+                ),
+                "prefill (ema)",
+            ),
+            (
+                splash.smoothed(
+                    splash.average_tokens_per_wall_second(
+                        splash.DECODE_OUTPUT_TOKENS_TOTAL,
+                        splash.DECODE_WALL_MILLISECONDS_TOTAL,
+                    )
+                ),
+                "decode (ema)",
             ),
         ),
         with_series(
