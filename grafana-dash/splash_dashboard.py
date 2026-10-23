@@ -33,6 +33,10 @@ QUERY_REFERENCE_IDS = "ABCDE"
 # used verbatim as the value's suffix, so token rates can name their own unit.
 TOKENS_PER_SECOND_UNIT = "tok/s"
 
+# Stat columns of the legend table, named after Grafana's reduce operations:
+# they state a rate's range as numbers instead of leaving it to be eyeballed.
+RANGE_STATS = ("min", "max")
+
 FULL_WIDTH = 12
 HALF_WIDTH = 6
 CHART_HEIGHT = 8
@@ -129,7 +133,7 @@ def instrument(title: str, unit: str, expression: str) -> gauge.Panel:
     )
 
 
-def chart(title: str, description: str, unit: str) -> timeseries.Panel:
+def chart(title: str, description: str, unit: str, legend_stats: tuple[str, ...] = ()) -> timeseries.Panel:
     return (
         timeseries.Panel()
         .title(title)
@@ -139,19 +143,22 @@ def chart(title: str, description: str, unit: str) -> timeseries.Panel:
         .span(FULL_WIDTH)
         .height(CHART_HEIGHT)
         .min(0)
-        .legend(table_legend())
+        .legend(table_legend(*legend_stats))
         .draw_style(common.GraphDrawStyle.LINE)
         .line_width(1)
         .fill_opacity(0)
     )
 
 
-def table_legend() -> panel_options.VizLegendOptions:
+def table_legend(*calcs: str) -> panel_options.VizLegendOptions:
+    """Legend as a table under the plot; each calc adds a stat column beside
+    the series names."""
     return (
         panel_options.VizLegendOptions()
         .display_mode(common.LegendDisplayMode.TABLE)
         .placement(common.LegendPlacement.BOTTOM)
         .show_legend(True)
+        .calcs(list(calcs))
     )
 
 
@@ -299,6 +306,7 @@ def token_flow_charts() -> list:
                 "Tokens per wall-clock second spent prefilling or decoding, over 20s, "
                 "the dashed ema pair smoothing burst-to-burst jitter.",
                 TOKENS_PER_SECOND_UNIT,
+                legend_stats=RANGE_STATS,
             ),
             (
                 splash.average_tokens_per_wall_second(
