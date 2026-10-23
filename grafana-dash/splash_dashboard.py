@@ -1,7 +1,8 @@
 """Generates the Grafana dashboard for the Splash LLM inference server.
 
-Run `mise x -- uv run splash_dashboard.py` to rewrite
-`splash-llm-inference-dashboard.json`, then import that file into Grafana.
+Writes the dashboard JSON to `target/`. `mise run build-splash` generates it,
+`mise run deploy` also copies every generated JSON into Grafana's `dashboard-storage`
+directory for import.
 """
 
 from pathlib import Path
@@ -21,7 +22,8 @@ from grafana_foundation_sdk.models import units
 import promql
 
 
-OUTPUT_PATH = Path(__file__).with_name("splash-llm-inference-dashboard.json")
+OUTPUT_DIR = Path(__file__).with_name("target")
+OUTPUT_PATH = OUTPUT_DIR / "splash-llm-inference-dashboard.json"
 
 PROMETHEUS_DATASOURCE = common.DataSourceRef(type_val="prometheus", uid="Prometheus")
 QUERY_REFERENCE_IDS = "ABCDE"
@@ -415,6 +417,7 @@ def build_dashboard() -> dashboard.Dashboard:
 
 def main() -> None:
     encoded_dashboard = JSONEncoder(sort_keys=True, indent=2).encode(build_dashboard().build())
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_PATH.write_text(f"{encoded_dashboard}\n", encoding="utf-8")
 
 

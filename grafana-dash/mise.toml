@@ -5,3 +5,23 @@ uv = "0.13.4"
 [settings]
 python.uv_venv_auto = "create|source"
 
+[tasks.clean]
+description = "Delete the generated target directory"
+dir = "{{config_root}}"
+run = "rm -rf target"
+
+[tasks.build-splash]
+description = "Generate the Splash dashboard JSON into target/"
+dir = "{{config_root}}"
+run = "uv run splash_dashboard.py"
+
+[tasks.build]
+description = "Generate every dashboard JSON into target/"
+dir = "{{config_root}}"
+depends = ["build-splash"]
+
+[tasks.deploy]
+description = "Copy every generated JSON into Grafana's dashboard-storage for import"
+dir = "{{config_root}}"
+depends = ["build"]
+run = "cp target/*.json /opt/homebrew/etc/grafana/dashboard-storage/"
