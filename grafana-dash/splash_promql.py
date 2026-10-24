@@ -20,6 +20,11 @@ BURST_WINDOW = f"[{BURST_INTERVAL_SECONDS}s]"
 # Exponential moving average weight for the smoothed throughput series.
 SMOOTHING_ALPHA = 0.2
 
+# A single big reading answers "how have I been doing lately", so it is
+# amortized over a window that spans many requests rather than one burst.
+AMORTIZED_WINDOW_LABEL = "30m"
+AMORTIZED_WINDOW = f"[{AMORTIZED_WINDOW_LABEL}]"
+
 # Drafts arrive in bursts, so the acceptance ratio needs a shorter window.
 ACCEPTANCE_WINDOW_SECONDS = 10
 ACCEPTANCE_WINDOW = f"[{ACCEPTANCE_WINDOW_SECONDS}s]"
@@ -109,9 +114,11 @@ GRAMMAR_SECONDS = "splash_grammar_seconds"
 PRE_PROCESSING_STAGES = "splash_(preparation|tokenization|template|grammar)_seconds"
 
 
-def counter_rate(counter_total: str) -> str:
-    """Requests, tokens and rows are monotonic counters: always read as a rate."""
-    return f"sum(rate({counter_total}{ONE_MINUTE}))"
+def counter_rate(counter_total: str, window: str = ONE_MINUTE) -> str:
+    """Requests, tokens and rows are monotonic counters: always read as a rate.
+    The window is a parameter because a burst chart wants 20s buckets while
+    sparse event counters need a minute or more to hold anything at all."""
+    return f"sum(rate({counter_total}{window}))"
 
 
 def counter_increase(counter_total: str) -> str:
@@ -213,14 +220,28 @@ def milliseconds_per_output_token() -> str:
 def cache_hit_ratio() -> str:
     """Cache hits over lookups, wide enough that lookups are present at all.
 
-    Over a short window this is meaningless and reads as 100%: decoding work
-    changes neither counter, so the window is 0/0 (dropped as no data), and
-    the next window that holds a hit but not its cold miss is 1/0 -> 1.
-    A hit ratio is a ratio over many requests, hence `LOOKUP_WINDOW`.
+    The engine counts one lookup per prompt (Engine.cpp), so these counters
+    move a few times an hour: over a short window this is meaningless and
+    reads as 100%, because decoding work changes neither counter (0/0, dropped
+    as no data) and the next window holding a hit but not its cold miss is
+    1/0 -> 1. A hit ratio is a ratio over many requests, hence `LOOKUP_WINDOW`.
     """
     hits = f"sum(rate({CACHE_HITS_TOTAL}{LOOKUP_WINDOW}))"
     misses = f"sum(rate({CACHE_COLD_MISSES_TOTAL}{LOOKUP_WINDOW}))"
     return f"{hits} / ({hits} + {misses})"
+
+
+def prefix_reuse_share() -> str:
+    """Token-level reuse instead of recompute: the engine accumulates the
+    reused prompt prefix (`cache_reused_tokens_total`) separately from the
+    tokens it actually prefilled (`prefill_input_tokens_total`), so the two
+    counts add up to the prompt and their ratio is the share never recomputed.
+    Unlike the request-level hit ratio this sees a partial refill: a prefix
+    divergence drops the share well below 100% instead of registering only as
+    one cold miss in a hundred hits."""
+    reused = f"sum(increase({CACHE_REUSED_TOKENS_TOTAL}{AMORTIZED_WINDOW}))"
+    computed = f"sum(increase({PREFILL_INPUT_TOKENS_TOTAL}{AMORTIZED_WINDOW}))"
+    return f"{reused} / ({reused} + {computed})"
 
 
 def draft_acceptance_ratio() -> str:
@@ -240,6 +261,12 @@ def acceptance_rate() -> str:
     """Draft acceptance over one 10s window. `increase()` counts the real
     per-sample increments, so a counter reset cannot inflate the ratio."""
     return _acceptance_ratio("increase")
+
+
+def amortized_acceptance_rate() -> str:
+    """Acceptance amortized over 30m: a big single reading should answer
+    "how have I been doing lately", which a 10s window cannot."""
+    return _acceptance_ratio("increase", AMORTIZED_WINDOW)
 
 
 def smoothed_acceptance_rate() -> str:
