@@ -166,6 +166,10 @@ BACKGROUND_FILL_OPACITY = 25
 # The legend names the window, because the series is a per-minute total rather
 # than a rate: the panel's other two series are tok/s on the left axis.
 PREFILL_VOLUME_LEGEND = f"volume ({PER_MINUTE_INTERVAL})"
+# Reuse is counted when a request arrives, so it is named by the window it is
+# counted over -- the same quantity appears in the internals row.
+REUSED_TOKENS_LEGEND = f"reused ({PER_MINUTE_INTERVAL})"
+DEDUPLICATED_TOKENS_LEGEND = f"deduplicated kv tokens ({PER_MINUTE_INTERVAL})"
 
 
 def query(
@@ -730,16 +734,18 @@ def overview_charts() -> list:
         with_series(
             chart(
                 "Prefix reuse",
-                "Prompt prefix tokens taken from the KV cache per second, and the "
-                "30m share of prompt tokens never recomputed. A prefix divergence "
-                "-- a changed system prompt or tool list -- drops the share and "
-                "spikes prefill together, which the request-level hit ratio cannot "
-                "show because one cold miss is one request in a hundred.",
-                TOKENS_PER_SECOND_UNIT,
+                "Tokens the prompt prefix took from the KV cache, counted per minute: "
+                "reuse happens when a request arrives, so it is a count of events, not "
+                "a flow the engine sustains, and a per-second rate would describe it "
+                "wrongly. The dashed right axis is the 5m share of prompt tokens never "
+                "recomputed. A prefix divergence -- a changed system prompt or tool list "
+                "-- drops the share and spikes prefill together, which the request-level "
+                "hit ratio cannot show because one cold miss is one request in a hundred.",
+                TOKEN_COUNT_UNIT,
                 legend_stats=OVERVIEW_STATS,
             ),
-            (splash.counter_rate(splash.CACHE_REUSED_TOKENS_TOTAL, splash.BURST_WINDOW), "reused (20s)"),
-            interval=BURST_INTERVAL,
+            (splash.counter_increase(splash.CACHE_REUSED_TOKENS_TOTAL), REUSED_TOKENS_LEGEND),
+            interval=PER_MINUTE_INTERVAL,
         )
         .line_interpolation(common.LineInterpolation.STEP_BEFORE)
         .with_target(
@@ -794,16 +800,20 @@ def internals_charts() -> list:
         with_series(
             chart(
                 "Prefix work removed",
-                "Prefix tokens reused from the KV cache, and tokens whose KV was "
-                "read from blocks another request had already computed. Both are "
-                "per token, which is why the per-request hit and miss counters are "
-                "not plotted: a compaction that matches only the system prompt still "
-                "counts as a hit.",
-                TOKENS_PER_SECOND_UNIT,
+                "Prefix tokens reused from the KV cache and tokens whose KV was read "
+                "from blocks another request had already computed, counted per minute: "
+                "both arrive with a request rather than as a rate. They are per token, "
+                "which is why the per-request hit and miss counters are not plotted: a "
+                "compaction that matches only the system prompt still counts as a hit.",
+                TOKEN_COUNT_UNIT,
                 height=MINOR_CHART_HEIGHT,
             ),
-            (splash.counter_rate(splash.CACHE_REUSED_TOKENS_TOTAL), "reused (1m)"),
-            (splash.counter_rate(splash.CACHE_DEDUPLICATED_KV_TOKENS_TOTAL), "deduplicated kv tokens (1m)"),
+            (splash.counter_increase(splash.CACHE_REUSED_TOKENS_TOTAL), REUSED_TOKENS_LEGEND),
+            (
+                splash.counter_increase(splash.CACHE_DEDUPLICATED_KV_TOKENS_TOTAL),
+                DEDUPLICATED_TOKENS_LEGEND,
+            ),
+            interval=PER_MINUTE_INTERVAL,
         ),
         with_series(
             chart(
