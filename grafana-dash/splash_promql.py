@@ -150,14 +150,15 @@ def gauge(metric: str) -> str:
     return f"avg({metric})"
 
 
-def stage_occupancy(gauge_metric: str, window: str = OCCUPANCY_WINDOW) -> str:
-    """The stage's widest occupancy inside the window. An instantaneous `avg()`
+def scheduler_occupancy(gauge_metric: str, window: str = OCCUPANCY_WINDOW) -> str:
+    """The widest a scheduler counter gets inside the window. An instantaneous `avg()`
     of the gauge reports zero for a request that decoded a moment earlier, and
     Grafana's 5s step cannot be tightened to the 2s scrape; the maximum keeps
-    any occupancy inside the step visible. Measured over 30m at 5s steps, the
-    two agree at every point here -- the 2s scrape is dense enough that no
-    transition hides between samples -- so this is insurance against a gap
-    rather than a reading that differs today."""
+    any occupancy inside the step visible -- a queue that filled and drained
+    between scrapes still reads non-zero. Measured over 30m at 5s steps, the
+    two agree at every point here: the 2s scrape is dense enough that no
+    transition hides between samples, so this is insurance against a gap rather
+    than a reading that differs today."""
     return f"max_over_time(avg({gauge_metric}){window})"
 
 

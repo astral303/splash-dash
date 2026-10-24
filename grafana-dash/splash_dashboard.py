@@ -73,7 +73,9 @@ CARD_HEIGHT = 3
 # are read for, and the bucket heatmaps stack about forty `le` bounds down the
 # y axis, which six rows renders as slivers.
 CHART_HEIGHT = 8
-MINOR_CHART_HEIGHT = 5
+# Narrower questions than the cockpit charts, but the shape still has to be
+# readable rather than a fringe under a legend.
+MINOR_CHART_HEIGHT = 6
 FIRST_PANEL_ID = 1
 
 # A light bar has no number to dominate, so the words are sized explicitly
@@ -303,12 +305,12 @@ def scheduler_live() -> stat.Panel:
         .color_mode(common.BigValueColorMode.NONE)
         .with_target(
             query(
-                splash.stage_occupancy(splash.SCHEDULER_DECODING), "decoding", "A", interval=SCHEDULER_INTERVAL
+                splash.scheduler_occupancy(splash.SCHEDULER_DECODING), "decoding", "A", interval=SCHEDULER_INTERVAL
             )
         )
         .with_target(
             query(
-                splash.stage_occupancy(splash.SCHEDULER_PREFILLING), "prefilling", "B", interval=SCHEDULER_INTERVAL
+                splash.scheduler_occupancy(splash.SCHEDULER_PREFILLING), "prefilling", "B", interval=SCHEDULER_INTERVAL
             )
         )
     )
@@ -319,7 +321,9 @@ def scheduler_states() -> stat.Panel:
     so no spark line and no colour beyond the value itself. The step is the
     cockpit's 5s rather than an auto one: with no spark line the number shown *is*
     the query's last point, so the step is what bounds how stale it can be, and an
-    auto step over an hour would leave it a minute behind the scheduler."""
+    auto step over an hour would leave it a minute behind the scheduler. Each
+    point is the window's widest reading, as the cockpit's stage panel does it,
+    so a queue that filled and drained between scrapes still shows."""
     panel = (
         stat.Panel()
         .title("Scheduler")
@@ -339,7 +343,7 @@ def scheduler_states() -> stat.Panel:
             (splash.SCHEDULER_DECODING, "decoding"),
         ),
     ):
-        panel.with_target(query(splash.gauge(metric), name, ref_id, interval=SCHEDULER_INTERVAL))
+        panel.with_target(query(splash.scheduler_occupancy(metric), name, ref_id, interval=SCHEDULER_INTERVAL))
     return panel
 
 
