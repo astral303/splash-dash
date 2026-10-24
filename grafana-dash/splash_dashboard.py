@@ -617,7 +617,9 @@ def build_dashboard() -> dashboard.Dashboard:
         dashboard.Dashboard("Splash LLM inference server (SDK)")
         .uid("splash-llm-inference-sdk")
         .tags(["splash", "llm-inference", "generated"])
-        .refresh("10s")
+        # Faster than the 2s scrape that settles new samples: a burst should
+        # appear within a few seconds, not after a minute.
+        .refresh("5s")
         .time("now-30m", "now")
         .timezone("browser")
         .tooltip(dashboard_model.DashboardCursorSync.CROSSHAIR)
