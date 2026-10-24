@@ -110,6 +110,12 @@ READY = "splash_ready"
 METAL_HEALTHY = "splash_metal_healthy"
 THERMAL_STATE = "splash_thermal_state"
 
+# A scheduler stage's occupancy is an instantaneous gauge, and Grafana cannot
+# step finer than 5s: a sample can land in the moment after a stage drained. The
+# window equals the step so the windows neither overlap nor leave gaps.
+OCCUPANCY_WINDOW_SECONDS = 5
+OCCUPANCY_WINDOW = f"[{OCCUPANCY_WINDOW_SECONDS}s]"
+
 # --- Histograms (named after their unit, so `<name>_bucket|_count|_sum`) ------
 HTTP_REQUEST_SECONDS = "splash_http_request_seconds"
 HTTP_TTFT_SECONDS = "splash_http_ttft_seconds"
@@ -142,6 +148,17 @@ def counter_increase(counter_total: str) -> str:
 def gauge(metric: str) -> str:
     """Gauges are sampled values, so average across the instance's label sets."""
     return f"avg({metric})"
+
+
+def stage_occupancy(gauge_metric: str, window: str = OCCUPANCY_WINDOW) -> str:
+    """The stage's widest occupancy inside the window. An instantaneous `avg()`
+    of the gauge reports zero for a request that decoded a moment earlier, and
+    Grafana's 5s step cannot be tightened to the 2s scrape; the maximum keeps
+    any occupancy inside the step visible. Measured over 30m at 5s steps, the
+    two agree at every point here -- the 2s scrape is dense enough that no
+    transition hides between samples -- so this is insurance against a gap
+    rather than a reading that differs today."""
+    return f"max_over_time(avg({gauge_metric}){window})"
 
 
 def total_of(*metrics: str) -> str:

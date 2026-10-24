@@ -62,8 +62,12 @@ OVERVIEW_STATS = ("min", "max", "lastNotNull")
 
 FULL_WIDTH = 12
 CARD_WIDTH = 4
+# Three columns instead of four: the cards whose reading is one number each narrow
+# to free the row for the live scheduler panel, so the cards row is 4+4+4+3+3+3+3
+# = 24 with nothing wrapping onto a second line.
+CARD_WIDTH_COMPACT = 3
 GRID_WIDTH = 24
-STRIP_HEIGHT = 3
+STRIP_HEIGHT = 2
 CARD_HEIGHT = 3
 # Two rows taller than six: the shape of an hour of traffic is what these charts
 # are read for, and the bucket heatmaps stack about forty `le` bounds down the
@@ -112,6 +116,8 @@ STRIP_FIELDS = (
 # evaluated against the same span it describes.
 BURST_INTERVAL = f"{splash.BURST_INTERVAL_SECONDS}s"
 ACCEPTANCE_INTERVAL = f"{splash.ACCEPTANCE_WINDOW_SECONDS}s"
+# Grafana's finest step, matched to the occupancy window the query maxes over.
+OCCUPANCY_INTERVAL = f"{splash.OCCUPANCY_WINDOW_SECONDS}s"
 # An amortized ratio's windows overlap on purpose: each step moves the same
 # wide window forward, which is what makes its trend readable.
 AMORTIZED_INTERVAL = "5m"
@@ -210,10 +216,12 @@ def state_strip() -> stat.Panel:
     colour is the at-a-glance reading, the mapped word is the confirmation.
     Wide layout is off, so Grafana stacks name above value instead of setting
     them side by side, and both sizes are set explicitly because the panel's
-    fit-to-box heuristic shrinks them to unreadable at five fields wide."""
+    fit-to-box heuristic shrinks them to unreadable at five fields wide. No
+    title: the five field names are themselves the reading, and a label above
+    them would restate what they already say."""
     panel = (
         stat.Panel()
-        .title("Engine state")
+        .title("")
         .unit(units.Short)
         .datasource(PROMETHEUS_DATASOURCE)
         .span(GRID_WIDTH)
@@ -251,10 +259,11 @@ def card(
     expression: str,
     *,
     sparkline: bool = True,
+    width: int = CARD_WIDTH,
     interval: str | None = None,
     description: str | None = None,
 ) -> stat.Panel:
-    """Cockpit reading: a big value four columns wide, with a spark line where
+    """Cockpit reading: a big value `width` columns wide, with a spark line where
     the shape matters more than the exact number. The description names how the
     value was obtained when the title's window alone does not."""
     panel = (
@@ -262,7 +271,7 @@ def card(
         .title(title)
         .unit(unit)
         .datasource(PROMETHEUS_DATASOURCE)
-        .span(CARD_WIDTH)
+        .span(width)
         .height(CARD_HEIGHT)
         .reduce_options(panel_options.ReduceDataOptions().calcs(["lastNotNull"]))
         .graph_mode(common.BigValueGraphMode.LINE if sparkline else common.BigValueGraphMode.NONE)
@@ -272,6 +281,36 @@ def card(
     if description is not None:
         panel.description(description)
     return panel
+
+
+def scheduler_live() -> stat.Panel:
+    """Whether a request is prefilling or decoding right now, kept up in the
+    cockpit row because that question is asked in seconds and the answer decays
+    just as fast: the scheduler's own counts live in the internals row, a scroll
+    away. The gauges are instantaneous and Grafana's finest step is 5s, so the
+    query takes each step's widest occupancy rather than a bare sample. No title:
+    the two field names say which stage each value belongs to."""
+    return (
+        stat.Panel()
+        .title("")
+        .unit(units.Short)
+        .datasource(PROMETHEUS_DATASOURCE)
+        .span(CARD_WIDTH_COMPACT)
+        .height(CARD_HEIGHT)
+        .reduce_options(panel_options.ReduceDataOptions().calcs(["lastNotNull"]))
+        .graph_mode(common.BigValueGraphMode.LINE)
+        .color_mode(common.BigValueColorMode.NONE)
+        .with_target(
+            query(
+                splash.stage_occupancy(splash.SCHEDULER_DECODING), "decoding", "A", interval=OCCUPANCY_INTERVAL
+            )
+        )
+        .with_target(
+            query(
+                splash.stage_occupancy(splash.SCHEDULER_PREFILLING), "prefilling", "B", interval=OCCUPANCY_INTERVAL
+            )
+        )
+    )
 
 
 def scheduler_states() -> stat.Panel:
@@ -429,7 +468,9 @@ def distribution(title: str, description: str, value_name: str = REQUEST_COUNT_U
 def overview_states_and_cards() -> list:
     """The strip's colour is the at-a-glance state; the cards are the numbers
     that answer "what is it doing right now", each windowed as wide as its
-    statistic needs: bursts stay at 20s, ratios are amortized over 30m."""
+    statistic needs: bursts stay at 20s, ratios are amortized over 30m. The
+    three single-number cards give up a column each to the live scheduler panel,
+    whose answer decays in seconds and so gets Grafana's finest step."""
     return [
         state_strip(),
         card(
@@ -464,10 +505,11 @@ def overview_states_and_cards() -> list:
         .thresholds(colored_thresholds(ACCEPTANCE_STEPS))
         .color_mode(common.BigValueColorMode.VALUE),
         card(
-            f"Reuse share ({splash.AMORTIZED_WINDOW_LABEL})",
+            f"Reuse ({splash.AMORTIZED_WINDOW_LABEL})",
             units.PercentUnit,
             splash.prefix_reuse_share(),
             sparkline=False,
+            width=CARD_WIDTH_COMPACT,
             interval=AMORTIZED_INTERVAL,
             description="prompt tokens taken from the KV cache rather than recomputed",
         ),
@@ -475,6 +517,7 @@ def overview_states_and_cards() -> list:
             f"TTFT p99 ({splash.AMORTIZED_WINDOW_LABEL})",
             units.Milliseconds,
             splash.milliseconds(splash.quantile(0.99, splash.HTTP_TTFT_SECONDS, splash.AMORTIZED_WINDOW)),
+            width=CARD_WIDTH_COMPACT,
             interval=AMORTIZED_INTERVAL,
             description="histogram, not the server gauge: the gauge's percentile "
             "covers its last 4096 requests, hours of traffic here",
@@ -483,11 +526,12 @@ def overview_states_and_cards() -> list:
         .max(20_000)
         .thresholds(colored_thresholds(TTFT_STEPS))
         .color_mode(common.BigValueColorMode.VALUE),
-        card("ITL p95", units.Milliseconds, splash.gauge(splash.ITL_P95_MILLISECONDS))
+        card("ITL p95", units.Milliseconds, splash.gauge(splash.ITL_P95_MILLISECONDS), width=CARD_WIDTH_COMPACT)
         .min(0)
         .max(100)
         .thresholds(colored_thresholds(ITL_STEPS))
         .color_mode(common.BigValueColorMode.VALUE),
+        scheduler_live(),
     ]
 
 
