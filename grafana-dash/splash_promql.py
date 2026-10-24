@@ -8,6 +8,10 @@ as repeated PromQL strings.
 # Fixed window used for counter and histogram rates.
 ONE_MINUTE = "[1m]"
 
+# Ratios of sparse events need a window wide enough to hold both outcomes:
+# a minute of idle decoding has no cache lookups at all.
+LOOKUP_WINDOW = "[1h]"
+
 # Short window: bursty generation averages away inside a minute.
 BURST_WINDOW = "[20s]"
 
@@ -62,6 +66,8 @@ DRAFT_ACCEPTANCE_RATIO = "splash_draft_acceptance_ratio"
 KV_EXTENT_COMPACT_MAX_MILLISECONDS = "splash_kv_extent_compact_max_milliseconds"
 
 SCHEDULER_QUEUED = "splash_scheduler_queued"
+SCHEDULER_PREFILLING = "splash_scheduler_prefilling"
+SCHEDULER_DECODING = "splash_scheduler_decoding"
 FRONTEND_ACTIVE = "splash_frontend_active"
 FRONTEND_WAITING = "splash_frontend_waiting"
 ADMISSION_WAITING_CONCURRENCY = "splash_admission_waiting_concurrency"
@@ -71,7 +77,9 @@ ADMISSION_RESTORING = "splash_admission_restoring"
 
 MEMORY_CURRENT_BYTES = "splash_memory_current_bytes"
 MEMORY_LIMIT_BYTES = "splash_memory_limit_bytes"
+MEMORY_HEADROOM_BYTES = "splash_memory_headroom_bytes"
 MEMORY_PEAK_BYTES = "splash_memory_peak_bytes"
+MEMORY_PRESSURE = "splash_memory_pressure"
 KV_ALLOCATED_BYTES = "splash_kv_allocated_bytes"
 DISK_USED_BYTES = "splash_disk_used_bytes"
 
@@ -192,8 +200,15 @@ def milliseconds_per_output_token() -> str:
 
 
 def cache_hit_ratio() -> str:
-    hits = counter_rate(CACHE_HITS_TOTAL)
-    misses = counter_rate(CACHE_COLD_MISSES_TOTAL)
+    """Cache hits over lookups, wide enough that lookups are present at all.
+
+    Over a short window this is meaningless and reads as 100%: decoding work
+    changes neither counter, so the window is 0/0 (dropped as no data), and
+    the next window that holds a hit but not its cold miss is 1/0 -> 1.
+    A hit ratio is a ratio over many requests, hence `LOOKUP_WINDOW`.
+    """
+    hits = f"sum(rate({CACHE_HITS_TOTAL}{LOOKUP_WINDOW}))"
+    misses = f"sum(rate({CACHE_COLD_MISSES_TOTAL}{LOOKUP_WINDOW}))"
     return f"{hits} / ({hits} + {misses})"
 
 
@@ -241,3 +256,15 @@ def health_signals() -> str:
 
 def memory_utilization() -> str:
     return f"avg({MEMORY_CURRENT_BYTES}) / avg({MEMORY_LIMIT_BYTES})"
+
+
+def memory_pressure(state: str) -> str:
+    """`splash_memory_pressure` states which pressure tier it is in through a
+    label value; exactly one of these selects 1."""
+    return f'{MEMORY_PRESSURE}{{state="{state}"}}'
+
+
+def memory_pressure_level() -> str:
+    """Collapses the pressure label switch to one number: 0 normal, 1 warning,
+    2 critical. Normal is left implicit because it contributes nothing."""
+    return f"2 * avg({memory_pressure('critical')}) + avg({memory_pressure('warning')})"

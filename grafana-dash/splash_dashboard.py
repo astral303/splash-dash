@@ -50,6 +50,7 @@ ITL_STEPS = [(None, GREEN), (25, YELLOW), (50, RED)]
 ACCEPTANCE_STEPS = [(None, RED), (0.25, YELLOW), (0.5, GREEN)]
 QUEUE_STEPS = [(None, GREEN), (5, YELLOW), (15, RED)]
 HEALTH_STEPS = [(None, RED), (2, YELLOW), (3, GREEN)]
+PRESSURE_STEPS = [(None, GREEN), (1, YELLOW), (2, RED)]
 
 # Smoothed series are drawn dashed, and their legend names are shared with the
 # field overrides that style them so label and style cannot drift apart.
@@ -242,6 +243,13 @@ def capacity_signals() -> list:
         .min(0)
         .max(20)
         .thresholds(colored_thresholds(QUEUE_STEPS)),
+        signal("Scheduler queued", units.Short, splash.gauge(splash.SCHEDULER_QUEUED)),
+        signal("Scheduler prefilling", units.Short, splash.gauge(splash.SCHEDULER_PREFILLING)),
+        signal("Scheduler decoding", units.Short, splash.gauge(splash.SCHEDULER_DECODING)),
+        instrument("Memory pressure", units.Short, splash.memory_pressure_level())
+        .min(0)
+        .max(2)
+        .thresholds(colored_thresholds(PRESSURE_STEPS)),
         instrument("Health signals", units.Short, splash.health_signals())
         .min(0)
         .max(3)
@@ -389,6 +397,18 @@ def kv_and_admission_charts() -> list:
             (splash.gauge(splash.MEMORY_PEAK_BYTES), "process peak"),
             (splash.gauge(splash.KV_ALLOCATED_BYTES), "kv allocated"),
             (splash.gauge(splash.DISK_USED_BYTES), "disk used"),
+        ),
+        with_series(
+            chart(
+                "Memory ceiling & headroom",
+                "The limit, the live footprint and the headroom the server reports. "
+                "Limit minus current is not equal to the reported headroom, so both "
+                "are drawn instead of deriving one from the other.",
+                units.BytesIEC,
+            ),
+            (splash.gauge(splash.MEMORY_LIMIT_BYTES), "limit"),
+            (splash.gauge(splash.MEMORY_CURRENT_BYTES), "current"),
+            (splash.gauge(splash.MEMORY_HEADROOM_BYTES), "headroom"),
         ),
         with_series(
             chart(
