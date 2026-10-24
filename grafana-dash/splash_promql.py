@@ -8,6 +8,12 @@ as repeated PromQL strings.
 # Fixed window used for counter and histogram rates.
 ONE_MINUTE = "[1m]"
 
+# Percentiles are computed over samples, and these histograms get one sample
+# per request: at a request a minute a 1m window would report the single
+# request it happens to contain, so a lone stall lifts every percentile at once.
+LATENCY_SAMPLE_WINDOW_LABEL = "10m"
+LATENCY_SAMPLE_WINDOW = f"[{LATENCY_SAMPLE_WINDOW_LABEL}]"
+
 # Short window: bursty generation averages away inside a minute.
 BURST_INTERVAL_SECONDS = 20
 BURST_WINDOW = f"[{BURST_INTERVAL_SECONDS}s]"
@@ -158,10 +164,10 @@ def pre_processing_bucket_counts() -> str:
     return summed_bucket_counts(PRE_PROCESSING_STAGES)
 
 
-def average_seconds(histogram_seconds: str) -> str:
+def average_seconds(histogram_seconds: str, window: str = ONE_MINUTE) -> str:
     return (
-        f"rate({histogram_seconds}_sum{ONE_MINUTE})"
-        f" / clamp_min(rate({histogram_seconds}_count{ONE_MINUTE}), 1)"
+        f"rate({histogram_seconds}_sum{window})"
+        f" / clamp_min(rate({histogram_seconds}_count{window}), 1)"
     )
 
 

@@ -299,11 +299,16 @@ def right_axis(unit: str, line_style: common.LineStyle) -> list[dashboard_model.
 
 
 def distribution(title: str, description: str) -> heatmap.Panel:
+    """A histogram's `le` labels are the upper bound of each bucket -- `le="0.005"`
+    counts samples of 5 ms or less -- and they are cumulative, so the y axis reads
+    as a CDF. The cell value is not a duration: it is how many samples per second
+    landed at or below that bound, which is why the value unit is a rate while the
+    y axis keeps the histogram's own time unit."""
     return (
         heatmap.Panel()
         .title(title)
         .description(description)
-        .unit(units.Seconds)
+        .unit(units.RequestsPerSecond)
         .datasource(PROMETHEUS_DATASOURCE)
         .span(FULL_WIDTH)
         .height(CHART_HEIGHT)
@@ -386,6 +391,26 @@ def overview_states_and_cards() -> list:
     ]
 
 
+def percentiles(
+    histogram_seconds: str, window: str, *, as_milliseconds: bool
+) -> list[tuple[str, str]]:
+    """The p50/p90/p99 triple, each legend naming its window. A percentile is
+    only worth reading where the window holds enough samples to be one, so the
+    window is part of what the line means: request histograms get a wide one
+    because they take one sample per request, token histograms can keep a
+    narrow one because every emitted token is a sample."""
+    label = window.strip("[]")
+    return [
+        (
+            splash.milliseconds(splash.quantile(fraction, histogram_seconds, window))
+            if as_milliseconds
+            else splash.quantile(fraction, histogram_seconds, window),
+            f"p{name} ({label})",
+        )
+        for fraction, name in ((0.5, "50"), (0.9, "90"), (0.99, "99"))
+    ]
+
+
 def latency_charts() -> list:
     """Where a prompt's waiting time is spent, one chart per stage."""
     return [
@@ -404,37 +429,41 @@ def latency_charts() -> list:
         with_series(
             chart(
                 "Request duration",
-                "End-to-end HTTP duration from splash_http_request_seconds buckets.",
+                "End-to-end HTTP duration from splash_http_request_seconds buckets. "
+                "The percentiles are sampled over 10m because the histogram takes "
+                "one sample per request: a minute of it would usually hold a single "
+                "request, and a lone slow one would then read as p50, p90 and p99 all "
+                "at once.",
                 units.Seconds,
                 height=CHART_HEIGHT,
             ),
-            (splash.quantile(0.5, splash.HTTP_REQUEST_SECONDS), "p50"),
-            (splash.quantile(0.9, splash.HTTP_REQUEST_SECONDS), "p90"),
-            (splash.quantile(0.99, splash.HTTP_REQUEST_SECONDS), "p99"),
-            (splash.average_seconds(splash.HTTP_REQUEST_SECONDS), "mean"),
+            *percentiles(splash.HTTP_REQUEST_SECONDS, splash.LATENCY_SAMPLE_WINDOW, as_milliseconds=False),
+            (
+                splash.average_seconds(splash.HTTP_REQUEST_SECONDS, splash.LATENCY_SAMPLE_WINDOW),
+                "mean (10m)",
+            ),
         ),
         with_series(
             chart(
                 "Time to first token",
-                "TTFT percentiles from the HTTP histogram, with the server's own p95 gauge for comparison.",
+                "TTFT percentiles over 10m, with the server's own p95 gauge for "
+                "comparison: the gauge percentiles its last 4096 requests, so it moves "
+                "slowly and hides a stall that the histogram shows immediately.",
                 units.Milliseconds,
                 height=CHART_HEIGHT,
             ),
-            (splash.milliseconds(splash.quantile(0.5, splash.HTTP_TTFT_SECONDS)), "p50"),
-            (splash.milliseconds(splash.quantile(0.9, splash.HTTP_TTFT_SECONDS)), "p90"),
-            (splash.milliseconds(splash.quantile(0.99, splash.HTTP_TTFT_SECONDS)), "p99"),
+            *percentiles(splash.HTTP_TTFT_SECONDS, splash.LATENCY_SAMPLE_WINDOW, as_milliseconds=True),
             (splash.gauge(splash.TTFT_P95_MILLISECONDS), "p95 (server gauge)"),
         ),
         with_series(
             chart(
                 "Output interval",
-                "Inter-token latency from splash_output_interval_seconds buckets.",
+                "Inter-token latency from splash_output_interval_seconds buckets; every "
+                "emitted token is a sample, so a minute already holds thousands of them.",
                 units.Milliseconds,
                 height=CHART_HEIGHT,
             ),
-            (splash.milliseconds(splash.quantile(0.5, splash.OUTPUT_INTERVAL_SECONDS)), "p50"),
-            (splash.milliseconds(splash.quantile(0.9, splash.OUTPUT_INTERVAL_SECONDS)), "p90"),
-            (splash.milliseconds(splash.quantile(0.99, splash.OUTPUT_INTERVAL_SECONDS)), "p99"),
+            *percentiles(splash.OUTPUT_INTERVAL_SECONDS, splash.ONE_MINUTE, as_milliseconds=True),
             (splash.gauge(splash.ITL_P95_MILLISECONDS), "p95 (server gauge)"),
         ),
         with_series(
@@ -656,7 +685,9 @@ def distribution_panels() -> list:
         with_distributions(
             distribution(
                 "Request duration buckets",
-                "Cumulative `le` buckets over time; the y axis reads as a CDF.",
+                "Rows are the histogram's `le` upper bounds, cumulative in Prometheus "
+                "so the axis reads as a CDF; a cell's colour is how many requests per "
+                "second fell at or below that bound.",
             ),
             splash.bucket_counts(splash.HTTP_REQUEST_SECONDS),
         ),
