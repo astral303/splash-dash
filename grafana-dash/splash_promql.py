@@ -130,17 +130,12 @@ def counter_rate(counter_total: str, window: str = ONE_MINUTE) -> str:
     return f"sum(rate({counter_total}{window}))"
 
 
-def counter_per_minute(counter_total: str, window: str = ONE_MINUTE) -> str:
-    """A sparse counter read as whole events per minute. `rate()` is always per
-    second, so the factor is what makes the panel's unit true: at a request a
-    minute the per-second reading is a decimal that cannot be counted, while the
-    same window scaled up shows 1 request or 37 requests."""
-    return f"60 * {counter_rate(counter_total, window)}"
-
-
 def counter_increase(counter_total: str) -> str:
-    """`increase()` counts what actually happened per sample, so a counter reset
-    cannot inflate a sparse event count the way `rate()` extrapolates it."""
+    """`increase()` counts what actually happened in the window, so a counter
+    reset cannot inflate a sparse event count the way `rate()` extrapolates it, and
+    one request in a minute reads as 1 rather than a scaled estimate. Windowed at
+    a minute, which is what the panels drawing it step at: see `PER_MINUTE_INTERVAL`.
+    """
     return f"sum(increase({counter_total}{ONE_MINUTE}))"
 
 

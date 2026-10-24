@@ -517,18 +517,18 @@ def latency_charts() -> list:
         with_series(
             chart(
                 "Request traffic",
-                "Submitted, completed, failed and cancelled requests per minute. "
-                "`rate()` is always per second, so the counters are scaled by 60 and "
-                "the axis is labelled in the same units the sentence claims; the window "
-                "and the step are both 1m, so each point is a disjoint minute rather "
-                "than a sliding one.",
+                "Submitted, completed, failed and cancelled requests per minute, taken "
+                "as each minute's own counter delta: `rate()` extrapolates from the "
+                "counter's last two samples, so a lone request in a minute could read as "
+                "0.5 or 2, while `increase()` counts it. The window and the step are both "
+                "1m, so the minutes the points cover do not overlap.",
                 units.RequestsPerMinute,
                 height=CHART_HEIGHT,
             ),
-            (splash.counter_per_minute(splash.REQUESTS_SUBMITTED_TOTAL), "submitted"),
-            (splash.counter_per_minute(splash.REQUESTS_COMPLETED_TOTAL), "completed"),
-            (splash.counter_per_minute(splash.REQUESTS_FAILED_TOTAL), "failed"),
-            (splash.counter_per_minute(splash.REQUESTS_CANCELLED_TOTAL), "cancelled"),
+            (splash.counter_increase(splash.REQUESTS_SUBMITTED_TOTAL), "submitted"),
+            (splash.counter_increase(splash.REQUESTS_COMPLETED_TOTAL), "completed"),
+            (splash.counter_increase(splash.REQUESTS_FAILED_TOTAL), "failed"),
+            (splash.counter_increase(splash.REQUESTS_CANCELLED_TOTAL), "cancelled"),
             interval=PER_MINUTE_INTERVAL,
         ),
         with_series(
