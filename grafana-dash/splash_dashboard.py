@@ -116,8 +116,9 @@ STRIP_FIELDS = (
 # evaluated against the same span it describes.
 BURST_INTERVAL = f"{splash.BURST_INTERVAL_SECONDS}s"
 ACCEPTANCE_INTERVAL = f"{splash.ACCEPTANCE_WINDOW_SECONDS}s"
-# Grafana's finest step, matched to the occupancy window the query maxes over.
-OCCUPANCY_INTERVAL = f"{splash.OCCUPANCY_WINDOW_SECONDS}s"
+# Grafana's finest step, and what both scheduler panels read at: for the
+# live panel it matches the occupancy window the query maxes over.
+SCHEDULER_INTERVAL = f"{splash.OCCUPANCY_WINDOW_SECONDS}s"
 # An amortized ratio's windows overlap on purpose: each step moves the same
 # wide window forward, which is what makes its trend readable.
 AMORTIZED_INTERVAL = "5m"
@@ -302,12 +303,12 @@ def scheduler_live() -> stat.Panel:
         .color_mode(common.BigValueColorMode.NONE)
         .with_target(
             query(
-                splash.stage_occupancy(splash.SCHEDULER_DECODING), "decoding", "A", interval=OCCUPANCY_INTERVAL
+                splash.stage_occupancy(splash.SCHEDULER_DECODING), "decoding", "A", interval=SCHEDULER_INTERVAL
             )
         )
         .with_target(
             query(
-                splash.stage_occupancy(splash.SCHEDULER_PREFILLING), "prefilling", "B", interval=OCCUPANCY_INTERVAL
+                splash.stage_occupancy(splash.SCHEDULER_PREFILLING), "prefilling", "B", interval=SCHEDULER_INTERVAL
             )
         )
     )
@@ -315,7 +316,10 @@ def scheduler_live() -> stat.Panel:
 
 def scheduler_states() -> stat.Panel:
     """The scheduler's three live counts in one panel: numbers are the reading,
-    so no spark line and no colour beyond the value itself."""
+    so no spark line and no colour beyond the value itself. The step is the
+    cockpit's 5s rather than an auto one: with no spark line the number shown *is*
+    the query's last point, so the step is what bounds how stale it can be, and an
+    auto step over an hour would leave it a minute behind the scheduler."""
     panel = (
         stat.Panel()
         .title("Scheduler")
@@ -335,7 +339,7 @@ def scheduler_states() -> stat.Panel:
             (splash.SCHEDULER_DECODING, "decoding"),
         ),
     ):
-        panel.with_target(query(splash.gauge(metric), name, ref_id))
+        panel.with_target(query(splash.gauge(metric), name, ref_id, interval=SCHEDULER_INTERVAL))
     return panel
 
 
