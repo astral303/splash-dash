@@ -49,8 +49,13 @@ TTFT_STEPS = [(None, GREEN), (2_000, YELLOW), (8_000, RED)]
 ITL_STEPS = [(None, GREEN), (25, YELLOW), (50, RED)]
 ACCEPTANCE_STEPS = [(None, RED), (0.25, YELLOW), (0.5, GREEN)]
 QUEUE_STEPS = [(None, GREEN), (5, YELLOW), (15, RED)]
-HEALTH_STEPS = [(None, RED), (2, YELLOW), (3, GREEN)]
-PRESSURE_STEPS = [(None, GREEN), (1, YELLOW), (2, RED)]
+
+# State gauges that arrive as a number standing in for a label: each level names
+# itself and keeps the colour its threshold would have implied.
+READINESS_LEVELS = {0: ("not ready", RED), 1: ("ready", GREEN)}
+METAL_HEALTH_LEVELS = {0: ("unhealthy", RED), 1: ("healthy", GREEN)}
+THERMAL_STATE_LEVELS = {0: ("nominal", GREEN), 1: ("fair", YELLOW), 2: ("serious", RED), 3: ("critical", RED)}
+MEMORY_PRESSURE_LEVELS = {0: ("normal", GREEN), 1: ("warning", YELLOW), 2: ("critical", RED)}
 
 # Smoothed series are drawn dashed, and their legend names are shared with the
 # field overrides that style them so label and style cannot drift apart.
@@ -80,6 +85,30 @@ def with_distributions(panel, *expressions: str):
             query(expression, "{{le}}", ref_id).format(prometheus_model.PromQueryFormat.HEATMAP)
         )
     return panel
+
+
+def state_gauge(title: str, expression: str, levels: dict[int, tuple[str, str]]) -> gauge.Panel:
+    """A state that arrives as a number: value mappings replace the number with
+    the level's name, and the threshold steps are derived from the same table
+    so colour and text cannot drift apart."""
+    ordered = sorted(levels.items())
+    steps = [(None, ordered[0][1][1])] + [(level, color) for level, (_, color) in ordered[1:]]
+    return (
+        instrument(title, units.Short, expression)
+        .min(0)
+        .max(ordered[-1][0])
+        .thresholds(colored_thresholds(steps))
+        .mappings(
+            [
+                dashboard_model.ValueMap(
+                    options={
+                        str(level): dashboard_model.ValueMappingResult(text=text, color=color)
+                        for level, (text, color) in levels.items()
+                    }
+                )
+            ]
+        )
+    )
 
 
 def colored_thresholds(steps: list[tuple[float | None, str]]) -> dashboard.ThresholdsConfig:
@@ -246,14 +275,10 @@ def capacity_signals() -> list:
         signal("Scheduler queued", units.Short, splash.gauge(splash.SCHEDULER_QUEUED)),
         signal("Scheduler prefilling", units.Short, splash.gauge(splash.SCHEDULER_PREFILLING)),
         signal("Scheduler decoding", units.Short, splash.gauge(splash.SCHEDULER_DECODING)),
-        instrument("Memory pressure", units.Short, splash.memory_pressure_level())
-        .min(0)
-        .max(2)
-        .thresholds(colored_thresholds(PRESSURE_STEPS)),
-        instrument("Health signals", units.Short, splash.health_signals())
-        .min(0)
-        .max(3)
-        .thresholds(colored_thresholds(HEALTH_STEPS)),
+        state_gauge("Memory pressure", splash.memory_pressure_level(), MEMORY_PRESSURE_LEVELS),
+        state_gauge("Ready", splash.gauge(splash.READY), READINESS_LEVELS),
+        state_gauge("Metal health", splash.gauge(splash.METAL_HEALTHY), METAL_HEALTH_LEVELS),
+        state_gauge("Thermal state", splash.thermal_state_level(), THERMAL_STATE_LEVELS),
     ]
 
 

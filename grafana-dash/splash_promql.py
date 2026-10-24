@@ -89,7 +89,7 @@ KV_FREE_ALLOCATED_PAGES = "splash_kv_free_allocated_pages"
 
 READY = "splash_ready"
 METAL_HEALTHY = "splash_metal_healthy"
-THERMAL_STATE_NOMINAL = 'splash_thermal_state{state="nominal"}'
+THERMAL_STATE = "splash_thermal_state"
 
 # --- Histograms (named after their unit, so `<name>_bucket|_count|_sum`) ------
 HTTP_REQUEST_SECONDS = "splash_http_request_seconds"
@@ -249,9 +249,20 @@ def queue_depth() -> str:
     )
 
 
-def health_signals() -> str:
-    """Ready, Metal health and thermal state; three means everything is nominal."""
-    return total_of(READY, METAL_HEALTHY, THERMAL_STATE_NOMINAL)
+def thermal_state(state: str) -> str:
+    """`splash_thermal_state` reports which tier it is in through a label value;
+    exactly one of these selects 1."""
+    return f'{THERMAL_STATE}{{state="{state}"}}'
+
+
+def thermal_state_level() -> str:
+    """Collapses the thermal label switch to one number: 0 nominal, 1 fair,
+    2 serious, 3 critical; nominal contributes nothing."""
+    return (
+        f"3 * avg({thermal_state('critical')})"
+        f" + 2 * avg({thermal_state('serious')})"
+        f" + avg({thermal_state('fair')})"
+    )
 
 
 def memory_utilization() -> str:
