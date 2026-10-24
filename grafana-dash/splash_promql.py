@@ -8,11 +8,6 @@ as repeated PromQL strings.
 # Fixed window used for counter and histogram rates.
 ONE_MINUTE = "[1m]"
 
-# Ratios of sparse events need a window wide enough to hold both outcomes:
-# a minute of idle decoding has no cache lookups at all.
-LOOKUP_WINDOW_LABEL = "1h"
-LOOKUP_WINDOW = f"[{LOOKUP_WINDOW_LABEL}]"
-
 # Short window: bursty generation averages away inside a minute.
 BURST_INTERVAL_SECONDS = 20
 BURST_WINDOW = f"[{BURST_INTERVAL_SECONDS}s]"
@@ -24,6 +19,11 @@ SMOOTHING_ALPHA = 0.2
 # amortized over a window that spans many requests rather than one burst.
 AMORTIZED_WINDOW_LABEL = "30m"
 AMORTIZED_WINDOW = f"[{AMORTIZED_WINDOW_LABEL}]"
+
+# Prefix reuse is counted per request, so a few minutes is wide enough for a
+# trend and narrow enough to show one divergence as the dip it is.
+REUSE_TREND_WINDOW_LABEL = "5m"
+REUSE_TREND_WINDOW = f"[{REUSE_TREND_WINDOW_LABEL}]"
 
 # Drafts arrive in bursts, so the acceptance ratio needs a shorter window.
 ACCEPTANCE_WINDOW_SECONDS = 10
@@ -40,10 +40,13 @@ DECODE_WALL_MILLISECONDS_TOTAL = "splash_decode_wall_milliseconds_total"
 PREFILL_INPUT_TOKENS_TOTAL = "splash_prefill_input_tokens_total"
 PREFILL_WALL_MILLISECONDS_TOTAL = "splash_prefill_wall_milliseconds_total"
 
-CACHE_HITS_TOTAL = "splash_cache_hits_total"
-CACHE_COLD_MISSES_TOTAL = "splash_cache_cold_misses_total"
 CACHE_REUSED_TOKENS_TOTAL = "splash_cache_reused_tokens_total"
 CACHE_DEDUPLICATED_KV_TOKENS_TOTAL = "splash_cache_deduplicated_kv_tokens_total"
+# Kept for reference only: the engine increments one of these two once per
+# prompt (`Engine.cpp`: `resumeBoundary` decides which), so they are too sparse
+# to read as a rate and too coarse to see a partial refill.
+CACHE_HITS_TOTAL = "splash_cache_hits_total"
+CACHE_COLD_MISSES_TOTAL = "splash_cache_cold_misses_total"
 
 DRAFTED_TOKENS_TOTAL = "splash_drafted_tokens_total"
 ACCEPTED_DRAFT_TOKENS_TOTAL = "splash_accepted_draft_tokens_total"
@@ -136,18 +139,13 @@ def total_of(*metrics: str) -> str:
     return " + ".join(gauge(metric) for metric in metrics)
 
 
-def ratio(numerator_total: str, denominator_total: str) -> str:
-    guarded_denominator = f"clamp_min({counter_rate(denominator_total)}, 1)"
-    return f"{counter_rate(numerator_total)} / {guarded_denominator}"
-
-
-def bucket_counts(histogram_seconds: str) -> str:
+def bucket_counts(histogram_seconds: str, window: str = ONE_MINUTE) -> str:
     """Cumulative bucket rates; the `le` labels become the heatmap's y axis."""
-    return f"sum by (le) (rate({histogram_seconds}_bucket{ONE_MINUTE}))"
+    return f"sum by (le) (rate({histogram_seconds}_bucket{window}))"
 
 
-def quantile(fraction: float, histogram_seconds: str) -> str:
-    return f"histogram_quantile({fraction}, {bucket_counts(histogram_seconds)})"
+def quantile(fraction: float, histogram_seconds: str, window: str = ONE_MINUTE) -> str:
+    return f"histogram_quantile({fraction}, {bucket_counts(histogram_seconds, window)})"
 
 
 def summed_bucket_counts(histogram_regex: str) -> str:
@@ -217,35 +215,19 @@ def milliseconds_per_output_token() -> str:
     )
 
 
-def cache_hit_ratio() -> str:
-    """Cache hits over lookups, wide enough that lookups are present at all.
+def prefix_reuse_share(window: str = AMORTIZED_WINDOW) -> str:
+    """Token-level reuse instead of recompute: the engine accumulates the reused
+    prompt prefix (`cache_reused_tokens_total`) separately from the tokens it
+    actually prefilled (`prefill_input_tokens_total`), and those two are exactly
+    the `cached` and `new` of a turn's usage line, so their ratio is that turn's
+    hit rate summed over however many turns the window holds.
 
-    The engine counts one lookup per prompt (Engine.cpp), so these counters
-    move a few times an hour: over a short window this is meaningless and
-    reads as 100%, because decoding work changes neither counter (0/0, dropped
-    as no data) and the next window holding a hit but not its cold miss is
-    1/0 -> 1. A hit ratio is a ratio over many requests, hence `LOOKUP_WINDOW`.
-    """
-    hits = f"sum(rate({CACHE_HITS_TOTAL}{LOOKUP_WINDOW}))"
-    misses = f"sum(rate({CACHE_COLD_MISSES_TOTAL}{LOOKUP_WINDOW}))"
-    return f"{hits} / ({hits} + {misses})"
-
-
-def prefix_reuse_share() -> str:
-    """Token-level reuse instead of recompute: the engine accumulates the
-    reused prompt prefix (`cache_reused_tokens_total`) separately from the
-    tokens it actually prefilled (`prefill_input_tokens_total`), so the two
-    counts add up to the prompt and their ratio is the share never recomputed.
-    Unlike the request-level hit ratio this sees a partial refill: a prefix
-    divergence drops the share well below 100% instead of registering only as
-    one cold miss in a hundred hits."""
-    reused = f"sum(increase({CACHE_REUSED_TOKENS_TOTAL}{AMORTIZED_WINDOW}))"
-    computed = f"sum(increase({PREFILL_INPUT_TOKENS_TOTAL}{AMORTIZED_WINDOW}))"
+    Not built from `cache_hits_total`/`cache_cold_misses_total`: the engine
+    increments one of them once per prompt (Engine.cpp), so one prefix
+    divergence is one miss among a hundred hits and the ratio barely moves."""
+    reused = f"sum(increase({CACHE_REUSED_TOKENS_TOTAL}{window}))"
+    computed = f"sum(increase({PREFILL_INPUT_TOKENS_TOTAL}{window}))"
     return f"{reused} / ({reused} + {computed})"
-
-
-def draft_acceptance_ratio() -> str:
-    return ratio(ACCEPTED_DRAFT_TOKENS_TOTAL, DRAFTED_TOKENS_TOTAL)
 
 
 def _acceptance_ratio(aggregator: str, window: str = ACCEPTANCE_WINDOW) -> str:
@@ -255,12 +237,6 @@ def _acceptance_ratio(aggregator: str, window: str = ACCEPTANCE_WINDOW) -> str:
         f"{aggregator}({ACCEPTED_DRAFT_TOKENS_TOTAL}{window})"
         f" / ({aggregator}({DRAFTED_TOKENS_TOTAL}{window}) > 0)"
     )
-
-
-def acceptance_rate() -> str:
-    """Draft acceptance over one 10s window. `increase()` counts the real
-    per-sample increments, so a counter reset cannot inflate the ratio."""
-    return _acceptance_ratio("increase")
 
 
 def amortized_acceptance_rate() -> str:
@@ -313,10 +289,6 @@ def disk_writes_gated_level() -> str:
     """Collapses the disk-write gating switch to one number: 0 open, 1 budget
     (throttled to a budget), 2 closed; uncoupled contributes nothing."""
     return f"2 * avg({disk_writes_gated('closed')}) + avg({disk_writes_gated('budget')})"
-
-
-def memory_utilization() -> str:
-    return f"avg({MEMORY_CURRENT_BYTES}) / avg({MEMORY_LIMIT_BYTES})"
 
 
 def memory_pressure(state: str) -> str:

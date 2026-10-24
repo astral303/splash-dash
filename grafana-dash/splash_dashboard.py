@@ -84,13 +84,14 @@ ACCEPTANCE_INTERVAL = f"{splash.ACCEPTANCE_WINDOW_SECONDS}s"
 # An amortized ratio's windows overlap on purpose: each step moves the same
 # wide window forward, which is what makes its trend readable.
 AMORTIZED_INTERVAL = "5m"
+REUSE_TREND_INTERVAL = "1m"
 
 # Smoothed series are drawn dashed, and their legend names are shared with the
 # field overrides that style them so label and style cannot drift apart.
 PREFILL_EMA_LEGEND = f"prefill (EMA {splash.SMOOTHING_ALPHA})"
 DECODE_EMA_LEGEND = f"decode (EMA {splash.SMOOTHING_ALPHA})"
 ACCEPTANCE_EMA_LEGEND = f"acceptance rate (EMA {splash.SMOOTHING_ALPHA})"
-REUSE_SHARE_LEGEND = f"reuse share ({splash.AMORTIZED_WINDOW_LABEL})"
+REUSE_SHARE_LEGEND = f"reuse share ({splash.REUSE_TREND_WINDOW_LABEL})"
 DASHED_LINE = common.LineStyle(fill="dash", dash=[10, 10])
 DOTTED_LINE = common.LineStyle(fill="dot", dash=[1, 4])
 
@@ -365,7 +366,14 @@ def overview_states_and_cards() -> list:
             interval=AMORTIZED_INTERVAL,
             description="prompt tokens taken from the KV cache rather than recomputed",
         ),
-        card("TTFT p95", units.Milliseconds, splash.gauge(splash.TTFT_P95_MILLISECONDS))
+        card(
+            f"TTFT p99 ({splash.AMORTIZED_WINDOW_LABEL})",
+            units.Milliseconds,
+            splash.milliseconds(splash.quantile(0.99, splash.HTTP_TTFT_SECONDS, splash.AMORTIZED_WINDOW)),
+            interval=AMORTIZED_INTERVAL,
+            description="histogram, not the server gauge: the gauge's percentile "
+            "covers its last 4096 requests, hours of traffic here",
+        )
         .min(0)
         .max(20_000)
         .thresholds(colored_thresholds(TTFT_STEPS))
@@ -535,7 +543,12 @@ def overview_charts() -> list:
         )
         .line_interpolation(common.LineInterpolation.STEP_BEFORE)
         .with_target(
-            query(splash.prefix_reuse_share(), REUSE_SHARE_LEGEND, "B", interval=AMORTIZED_INTERVAL)
+            query(
+                splash.prefix_reuse_share(splash.REUSE_TREND_WINDOW),
+                REUSE_SHARE_LEGEND,
+                "B",
+                interval=REUSE_TREND_INTERVAL,
+            )
         )
         .override_by_name(REUSE_SHARE_LEGEND, right_axis(units.PercentUnit, DASHED_LINE)),
         with_series(
@@ -570,19 +583,18 @@ def internals_charts() -> list:
         scheduler_states(),
         with_series(
             chart(
-                "KV cache reuse & lookups",
-                "Prefix work removed before it was looked up, and the cold lookups "
-                "it replaced; the hit ratio's history sits beside its card's single "
-                "reading, since one request per hour is too sparse to read as a line "
-                "any other way.",
-                units.Short,
+                "Prefix work removed",
+                "Prefix tokens reused from the KV cache, and tokens whose KV was "
+                "read from blocks another request had already computed. Both are "
+                "per token, which is why the per-request hit and miss counters are "
+                "not plotted: a compaction that matches only the system prompt still "
+                "counts as a hit.",
+                TOKENS_PER_SECOND_UNIT,
                 height=MINOR_CHART_HEIGHT,
             ),
-            (splash.counter_rate(splash.CACHE_DEDUPLICATED_KV_TOKENS_TOTAL), "deduplicated kv tokens"),
-            (splash.counter_rate(splash.CACHE_COLD_MISSES_TOTAL), "cold misses"),
-        )
-        .with_target(query(splash.cache_hit_ratio(), "hit ratio (1h)", "C"))
-        .override_by_name("hit ratio (1h)", right_axis(units.PercentUnit, DASHED_LINE)),
+            (splash.counter_rate(splash.CACHE_REUSED_TOKENS_TOTAL), "reused (1m)"),
+            (splash.counter_rate(splash.CACHE_DEDUPLICATED_KV_TOKENS_TOTAL), "deduplicated kv tokens (1m)"),
+        ),
         with_series(
             chart(
                 "KV page & extent churn",
