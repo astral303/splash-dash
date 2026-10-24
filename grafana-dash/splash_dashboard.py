@@ -33,6 +33,10 @@ QUERY_REFERENCE_IDS = "ABCDEFGH"
 # used verbatim as the value's suffix, so token rates can name their own unit.
 TOKENS_PER_SECOND_UNIT = "tok/s"
 
+# A per-minute token total, on the right axis of the prefill chart: same custom
+# suffix mechanism, since the registry's token units are all rates.
+TOKEN_COUNT_UNIT = "tok"
+
 # A heatmap cell counts whole samples for one step. Grafana's unit registry has
 # no entry for that, and the panel's unit used to be the histogram's own -- which
 # is how a value of 0.0167 came out labelled "16.7 ms". An unrecognised id is
@@ -71,6 +75,11 @@ FIRST_PANEL_ID = 1
 # vanish at five fields wide.
 STATE_LABEL_SIZE = 13
 STATE_VALUE_SIZE = 22
+
+# The heatmap's own d3 scheme. `Cool` -- the cyan-to-magenta ramp -- keeps the
+# hot band distinguishable from the sparse ticks in a way Viridis's green-on-dark
+# gradient does not when most of the plot is empty.
+HEATMAP_SCHEME = "Cool"
 
 GREEN, YELLOW, RED = "green", "yellow", "red"
 
@@ -129,6 +138,19 @@ MEMORY_STACK_PATTERN = f"({MEMORY_CURRENT_LEGEND}|{MEMORY_HEADROOM_LEGEND})"
 # A stacked band that is meant to be read, not compared point-for-point: light
 # enough that the lines crossing it stay visible.
 STACK_FILL_OPACITY = 20
+
+# A counter read as its own delta per minute needs a step equal to its window:
+# a finer step repeats one window's total across several points, a coarser one
+# hides the window entirely. Derived from the window so the two cannot drift.
+VOLUME_INTERVAL = splash.ONE_MINUTE.strip("[]")
+
+# A background band: fuller than the stack's fill, because nothing has to be read
+# through it -- it sits behind the lines rather than between them.
+BACKGROUND_FILL_OPACITY = 25
+
+# The legend names the window, because the series is a per-minute total rather
+# than a rate: the panel's other two series are tok/s on the left axis.
+PREFILL_VOLUME_LEGEND = f"volume ({VOLUME_INTERVAL})"
 
 
 def query(
@@ -327,6 +349,13 @@ def linear_interpolation() -> list[dashboard_model.DynamicConfigValue]:
     return [dashboard_model.DynamicConfigValue(id_val="custom.lineInterpolation", value=common.LineInterpolation.LINEAR)]
 
 
+def filled(fill_opacity: float) -> list[dashboard_model.DynamicConfigValue]:
+    """One override property: paint the area under a series. Panels here keep
+    their lines unfilled, so a filled series is the one thing on the plot meant
+    to be read as an area rather than a line."""
+    return [dashboard_model.DynamicConfigValue(id_val="custom.fillOpacity", value=fill_opacity)]
+
+
 def right_axis(unit: str, line_style: common.LineStyle) -> list[dashboard_model.DynamicConfigValue]:
     """A series measured on a different scale than the left axis: its own axis,
     its own unit, and a pattern so it cannot be misread as the other series."""
@@ -347,7 +376,7 @@ def stacked_group(group: str, fill_opacity: float) -> list[dashboard_model.Dynam
             id_val="custom.stacking",
             value=common.StackingConfig(mode=common.StackingMode.NORMAL, group=group),
         ),
-        dashboard_model.DynamicConfigValue(id_val="custom.fillOpacity", value=fill_opacity),
+        *filled(fill_opacity),
     ]
 
 
@@ -384,7 +413,7 @@ def distribution(title: str, description: str, value_name: str = REQUEST_COUNT_U
         .color(
             heatmap.HeatmapColorOptions()
             .mode(heatmap_model.HeatmapColorMode.SCHEME)
-            .scheme("Viridis")
+            .scheme(HEATMAP_SCHEME)
             .steps(10)
         )
         .show_legend()
@@ -599,7 +628,9 @@ def overview_charts() -> list:
                 "Prefill throughput",
                 "Prompt tokens per wall-clock second spent prefilling, over 20s. "
                 "A refill of a whole prefix shows here as a spike that lasts as long "
-                "as the prompt is long.",
+                "as the prompt is long. The dotted band on the right axis is the "
+                "counter's own per-minute total: how much prompt data arrived, which "
+                "the ratio only reveals once the stage's wall clock is divided out.",
                 TOKENS_PER_SECOND_UNIT,
                 legend_stats=RANGE_STATS,
             ),
@@ -620,7 +651,19 @@ def overview_charts() -> list:
             interval=BURST_INTERVAL,
         )
         .line_interpolation(common.LineInterpolation.STEP_BEFORE)
-        .override_by_name(PREFILL_EMA_LEGEND, line_pattern(DASHED_LINE) + linear_interpolation()),
+        .with_target(
+            query(
+                splash.counter_increase(splash.PREFILL_INPUT_TOKENS_TOTAL),
+                PREFILL_VOLUME_LEGEND,
+                "C",
+                interval=VOLUME_INTERVAL,
+            )
+        )
+        .override_by_name(PREFILL_EMA_LEGEND, line_pattern(DASHED_LINE) + linear_interpolation())
+        .override_by_name(
+            PREFILL_VOLUME_LEGEND,
+            right_axis(TOKEN_COUNT_UNIT, DOTTED_LINE) + filled(BACKGROUND_FILL_OPACITY),
+        ),
         with_series(
             chart(
                 "Prefix reuse",
