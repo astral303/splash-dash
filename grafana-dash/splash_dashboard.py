@@ -7,7 +7,7 @@ directory for import.
 
 from pathlib import Path
 
-from grafana_foundation_sdk.builders import barchart, dashboard, gauge, heatmap
+from grafana_foundation_sdk.builders import dashboard, heatmap
 from grafana_foundation_sdk.builders import prometheus
 from grafana_foundation_sdk.builders import stat
 from grafana_foundation_sdk.builders import timeseries
@@ -27,7 +27,7 @@ OUTPUT_PATH = OUTPUT_DIR / "splash-llm-inference-dashboard.json"
 
 # Grafana talks to the VictoriaMetrics backend through its Prometheus datasource.
 PROMETHEUS_DATASOURCE = common.DataSourceRef(type_val="prometheus", uid="Prometheus")
-QUERY_REFERENCE_IDS = "ABCDE"
+QUERY_REFERENCE_IDS = "ABCDEFGH"
 
 # Grafana's unit registry has no token/sec entry; an unrecognised unit id is
 # used verbatim as the value's suffix, so token rates can name their own unit.
@@ -39,8 +39,13 @@ RANGE_STATS = ("min", "max")
 
 FULL_WIDTH = 12
 HALF_WIDTH = 6
+CARD_WIDTH = 4
+GRID_WIDTH = 24
+STRIP_HEIGHT = 2
+CARD_HEIGHT = 3
 CHART_HEIGHT = 8
-SIGNAL_HEIGHT = 4
+DETAIL_HEIGHT = 6
+MINOR_CHART_HEIGHT = 5
 FIRST_PANEL_ID = 1
 
 GREEN, YELLOW, RED = "green", "yellow", "red"
@@ -48,7 +53,6 @@ GREEN, YELLOW, RED = "green", "yellow", "red"
 TTFT_STEPS = [(None, GREEN), (2_000, YELLOW), (8_000, RED)]
 ITL_STEPS = [(None, GREEN), (25, YELLOW), (50, RED)]
 ACCEPTANCE_STEPS = [(None, RED), (0.25, YELLOW), (0.5, GREEN)]
-QUEUE_STEPS = [(None, GREEN), (5, YELLOW), (15, RED)]
 
 # State gauges that arrive as a number standing in for a label: each level names
 # itself and keeps the colour its threshold would have implied.
@@ -56,25 +60,45 @@ READINESS_LEVELS = {0: ("not ready", RED), 1: ("ready", GREEN)}
 METAL_HEALTH_LEVELS = {0: ("unhealthy", RED), 1: ("healthy", GREEN)}
 THERMAL_STATE_LEVELS = {0: ("nominal", GREEN), 1: ("fair", YELLOW), 2: ("serious", RED), 3: ("critical", RED)}
 MEMORY_PRESSURE_LEVELS = {0: ("normal", GREEN), 1: ("warning", YELLOW), 2: ("critical", RED)}
+DISK_WRITES_LEVELS = {0: ("open", GREEN), 1: ("budget", YELLOW), 2: ("closed", RED)}
+
+# The cockpit's state light bar: one panel, one field per ordinal state.
+STRIP_FIELDS = (
+    ("ready", splash.gauge(splash.READY), READINESS_LEVELS),
+    ("metal", splash.gauge(splash.METAL_HEALTHY), METAL_HEALTH_LEVELS),
+    ("thermal", splash.thermal_state_level(), THERMAL_STATE_LEVELS),
+    ("memory pressure", splash.memory_pressure_level(), MEMORY_PRESSURE_LEVELS),
+    ("disk writes", splash.disk_writes_gated_level(), DISK_WRITES_LEVELS),
+)
+
+# Evaluation steps that match the windows being queried, so a rate is always
+# evaluated against the same span it describes.
+BURST_INTERVAL = f"{splash.BURST_INTERVAL_SECONDS}s"
+ACCEPTANCE_INTERVAL = f"{splash.ACCEPTANCE_WINDOW_SECONDS}s"
 
 # Smoothed series are drawn dashed, and their legend names are shared with the
 # field overrides that style them so label and style cannot drift apart.
 PREFILL_EMA_LEGEND = f"prefill (EMA {splash.SMOOTHING_ALPHA})"
 DECODE_EMA_LEGEND = f"decode (EMA {splash.SMOOTHING_ALPHA})"
 ACCEPTANCE_EMA_LEGEND = f"acceptance rate (EMA {splash.SMOOTHING_ALPHA})"
-ACCEPTANCE_WINDOW_LEGEND = f"acceptance rate ({splash.ACCEPTANCE_WINDOW_SECONDS}s)"
 DASHED_LINE = common.LineStyle(fill="dash", dash=[10, 10])
 DOTTED_LINE = common.LineStyle(fill="dot", dash=[1, 4])
 
 
-def query(expression: str, legend: str, ref_id: str = "A") -> prometheus.Dataquery:
-    return prometheus.Dataquery().expr(expression).legend_format(legend).ref_id(ref_id)
+def query(
+    expression: str, legend: str, ref_id: str = "A", *, interval: str | None = None
+) -> prometheus.Dataquery:
+    target = prometheus.Dataquery().expr(expression).legend_format(legend).ref_id(ref_id)
+    if interval is not None:
+        target.interval(interval)
+    return target
 
 
-def with_series(panel, *series_specs: tuple[str, str]):
-    """Attach each (expression, legend) pair with the next free refId."""
+def with_series(panel, *series_specs: tuple[str, str], interval: str | None = None):
+    """Attach each (expression, legend) pair with the next free refId. A fixed
+    `interval` keeps rate windows aligned with the evaluation buckets."""
     for ref_id, (expression, legend) in zip(QUERY_REFERENCE_IDS, series_specs):
-        panel.with_target(query(expression, legend, ref_id))
+        panel.with_target(query(expression, legend, ref_id, interval=interval))
     return panel
 
 
@@ -87,28 +111,42 @@ def with_distributions(panel, *expressions: str):
     return panel
 
 
-def state_gauge(title: str, expression: str, levels: dict[int, tuple[str, str]]) -> gauge.Panel:
-    """A state that arrives as a number: value mappings replace the number with
-    the level's name, and the threshold steps are derived from the same table
-    so colour and text cannot drift apart."""
-    ordered = sorted(levels.items())
-    steps = [(None, ordered[0][1][1])] + [(level, color) for level, (_, color) in ordered[1:]]
-    return (
-        instrument(title, units.Short, expression)
-        .min(0)
-        .max(ordered[-1][0])
-        .thresholds(colored_thresholds(steps))
-        .mappings(
-            [
-                dashboard_model.ValueMap(
-                    options={
-                        str(level): dashboard_model.ValueMappingResult(text=text, color=color)
-                        for level, (text, color) in levels.items()
-                    }
-                )
-            ]
-        )
+def state_mappings(levels: dict[int, tuple[str, str]]) -> dashboard_model.DynamicConfigValue:
+    """The `mappings` property, per field: each state collapses a label switch
+    to a number, and only that field's own table can name it back correctly."""
+    return dashboard_model.DynamicConfigValue(
+        id_val="mappings",
+        value=[
+            dashboard_model.ValueMap(
+                options={
+                    str(level): dashboard_model.ValueMappingResult(text=text, color=color)
+                    for level, (text, color) in levels.items()
+                }
+            )
+        ],
     )
+
+
+def state_strip() -> stat.Panel:
+    """One wide light bar, one field per ordinal state: solid background colour
+    is the at-a-glance reading, the mapped word is the confirmation. Each field
+    reduces to its newest sample, because a state has no history to plot here."""
+    panel = (
+        stat.Panel()
+        .title("Engine state")
+        .unit(units.Short)
+        .datasource(PROMETHEUS_DATASOURCE)
+        .span(GRID_WIDTH)
+        .height(STRIP_HEIGHT)
+        .reduce_options(panel_options.ReduceDataOptions().calcs(["lastNotNull"]))
+        .graph_mode(common.BigValueGraphMode.NONE)
+        .color_mode(common.BigValueColorMode.BACKGROUND_SOLID)
+    )
+    for ref_id, (name, expression, _) in zip(QUERY_REFERENCE_IDS, STRIP_FIELDS):
+        panel.with_target(query(expression, name, ref_id))
+    for name, _, levels in STRIP_FIELDS:
+        panel = panel.override_by_name(name, [state_mappings(levels)])
+    return panel
 
 
 def colored_thresholds(steps: list[tuple[float | None, str]]) -> dashboard.ThresholdsConfig:
@@ -119,65 +157,84 @@ def colored_thresholds(steps: list[tuple[float | None, str]]) -> dashboard.Thres
     )
 
 
-def signal(title: str, unit: str, expression: str) -> stat.Panel:
+def card(
+    title: str,
+    unit: str,
+    expression: str,
+    *,
+    sparkline: bool = True,
+    interval: str | None = None,
+) -> stat.Panel:
+    """Cockpit reading: a big value four columns wide, with a spark line where
+    the shape matters more than the exact number."""
     return (
         stat.Panel()
         .title(title)
         .unit(unit)
         .datasource(PROMETHEUS_DATASOURCE)
+        .span(CARD_WIDTH)
+        .height(CARD_HEIGHT)
+        .reduce_options(panel_options.ReduceDataOptions().calcs(["lastNotNull"]))
+        .graph_mode(common.BigValueGraphMode.LINE if sparkline else common.BigValueGraphMode.NONE)
+        .color_mode(common.BigValueColorMode.NONE)
+        .with_target(query(expression, "recent", interval=interval))
+    )
+
+
+def scheduler_states() -> stat.Panel:
+    """The scheduler's three live counts in one panel: numbers are the reading,
+    so no spark line and no colour beyond the value itself."""
+    panel = (
+        stat.Panel()
+        .title("Scheduler")
+        .unit(units.Short)
+        .datasource(PROMETHEUS_DATASOURCE)
         .span(HALF_WIDTH)
-        .height(SIGNAL_HEIGHT)
+        .height(CARD_HEIGHT)
         .reduce_options(panel_options.ReduceDataOptions().calcs(["lastNotNull"]))
         .graph_mode(common.BigValueGraphMode.NONE)
-        .color_mode(common.BigValueColorMode.VALUE)
-        .with_target(query(expression, "recent"))
-    )
-
-
-def trend(title: str, unit: str, expression: str) -> stat.Panel:
-    """Big value plus a spark line: for sampled values with no natural scale."""
-    return (
-        stat.Panel()
-        .title(title)
-        .unit(unit)
-        .datasource(PROMETHEUS_DATASOURCE)
-        .span(HALF_WIDTH)
-        .height(SIGNAL_HEIGHT)
-        .reduce_options(panel_options.ReduceDataOptions().calcs(["lastNotNull"]))
-        .graph_mode(common.BigValueGraphMode.LINE)
         .color_mode(common.BigValueColorMode.NONE)
-        .with_target(query(expression, "recent"))
     )
+    for ref_id, (metric, name) in zip(
+        QUERY_REFERENCE_IDS,
+        (
+            (splash.SCHEDULER_QUEUED, "queued"),
+            (splash.SCHEDULER_PREFILLING, "prefilling"),
+            (splash.SCHEDULER_DECODING, "decoding"),
+        ),
+    ):
+        panel.with_target(query(splash.gauge(metric), name, ref_id))
+    return panel
 
 
-def instrument(title: str, unit: str, expression: str) -> gauge.Panel:
-    return (
-        gauge.Panel()
-        .title(title)
-        .unit(unit)
-        .datasource(PROMETHEUS_DATASOURCE)
-        .span(HALF_WIDTH)
-        .height(SIGNAL_HEIGHT)
-        .reduce_options(panel_options.ReduceDataOptions().calcs(["lastNotNull"]))
-        .with_target(query(expression, "recent"))
-    )
-
-
-def chart(title: str, description: str, unit: str, legend_stats: tuple[str, ...] = ()) -> timeseries.Panel:
-    return (
+def chart(
+    title: str,
+    description: str,
+    unit: str,
+    *,
+    legend_stats: tuple[str, ...] = (),
+    height: int = CHART_HEIGHT,
+    floor_at_zero: bool = True,
+) -> timeseries.Panel:
+    """A trend across the panel's width. `floor_at_zero` stays on for rates,
+    where a flat baseline is a reading, and off for levels, where the baseline
+    is dead space above the dynamic range."""
+    panel = (
         timeseries.Panel()
         .title(title)
         .description(description)
         .unit(unit)
         .datasource(PROMETHEUS_DATASOURCE)
         .span(FULL_WIDTH)
-        .height(CHART_HEIGHT)
-        .min(0)
+        .height(height)
         .legend(table_legend(*legend_stats))
         .draw_style(common.GraphDrawStyle.LINE)
         .line_width(1)
         .fill_opacity(0)
     )
+    if floor_at_zero:
+        panel.min(0)
+    return panel
 
 
 def table_legend(*calcs: str) -> panel_options.VizLegendOptions:
@@ -198,12 +255,19 @@ def line_pattern(style: common.LineStyle) -> list[dashboard_model.DynamicConfigV
     return [dashboard_model.DynamicConfigValue(id_val="custom.lineStyle", value=style)]
 
 
-def right_axis_ratio(line_style: common.LineStyle) -> list[dashboard_model.DynamicConfigValue]:
-    """Ratio series get their own axis and a fractional unit; the line pattern
-    keeps them apart from the counts drawn on the left axis."""
+def linear_interpolation() -> list[dashboard_model.DynamicConfigValue]:
+    """One override property: interpolate as a line. The throughput panel draws
+    its windowed rates as steps, because each point summarises the window behind
+    it; a moving average has no such window to hide."""
+    return [dashboard_model.DynamicConfigValue(id_val="custom.lineInterpolation", value=common.LineInterpolation.LINEAR)]
+
+
+def right_axis(unit: str, line_style: common.LineStyle) -> list[dashboard_model.DynamicConfigValue]:
+    """A series measured on a different scale than the left axis: its own axis,
+    its own unit, and a pattern so it cannot be misread as the other series."""
     return [
         dashboard_model.DynamicConfigValue(id_val="custom.axisPlacement", value=common.AxisPlacement.RIGHT),
-        dashboard_model.DynamicConfigValue(id_val="unit", value=units.PercentUnit),
+        dashboard_model.DynamicConfigValue(id_val="unit", value=unit),
         *line_pattern(line_style),
     ]
 
@@ -216,7 +280,7 @@ def distribution(title: str, description: str) -> heatmap.Panel:
         .unit(units.Seconds)
         .datasource(PROMETHEUS_DATASOURCE)
         .span(FULL_WIDTH)
-        .height(CHART_HEIGHT)
+        .height(DETAIL_HEIGHT)
         .rows_frame(
             heatmap.RowsHeatmapOptions().value("le").layout(common.HeatmapCellLayout.LE)
         )
@@ -231,64 +295,62 @@ def distribution(title: str, description: str) -> heatmap.Panel:
     )
 
 
-def bucket_snapshot(title: str, description: str, expression: str) -> barchart.Panel:
-    return (
-        barchart.Panel()
-        .title(title)
-        .description(description)
-        .unit(units.Short)
-        .datasource(PROMETHEUS_DATASOURCE)
-        .span(FULL_WIDTH)
-        .height(CHART_HEIGHT)
-        .min(0)
-        .stacking(common.StackingMode.NONE)
-        .legend(table_legend())
-        .with_target(
-            query(expression, "le={{le}}")
-            .format(prometheus_model.PromQueryFormat.TABLE)
-            .query_type("instant")
-        )
-    )
-
-
-def capacity_signals() -> list:
+def cockpit_states_and_cards() -> list:
+    """The strip's colour is the at-a-glance state; the cards are the numbers
+    that answer "what is it doing right now", each aligned to its own window."""
     return [
-        trend("Prefill tokens/s since start", TOKENS_PER_SECOND_UNIT, splash.PREFILL_TOKENS_PER_SECOND),
-        trend("Decode tokens/s since start", TOKENS_PER_SECOND_UNIT, splash.DECODE_TOKENS_PER_SECOND),
-        instrument("TTFT p95", units.Milliseconds, splash.gauge(splash.TTFT_P95_MILLISECONDS))
-        .min(0)
-        .max(20_000)
-        .thresholds(colored_thresholds(TTFT_STEPS)),
-        instrument("ITL p95", units.Milliseconds, splash.gauge(splash.ITL_P95_MILLISECONDS))
-        .min(0)
-        .max(100)
-        .thresholds(colored_thresholds(ITL_STEPS)),
-        signal("KV cache hit ratio", units.PercentUnit, splash.cache_hit_ratio()),
-        instrument("Draft acceptance ratio", units.PercentUnit, splash.gauge(splash.DRAFT_ACCEPTANCE_RATIO))
+        state_strip(),
+        card(
+            f"Decode tok/s ({BURST_INTERVAL})",
+            TOKENS_PER_SECOND_UNIT,
+            splash.average_tokens_per_wall_second(
+                splash.DECODE_OUTPUT_TOKENS_TOTAL,
+                splash.DECODE_WALL_MILLISECONDS_TOTAL,
+            ),
+            interval=BURST_INTERVAL,
+        ),
+        card(
+            f"Prefill tok/s ({BURST_INTERVAL})",
+            TOKENS_PER_SECOND_UNIT,
+            splash.average_tokens_per_wall_second(
+                splash.PREFILL_INPUT_TOKENS_TOTAL,
+                splash.PREFILL_WALL_MILLISECONDS_TOTAL,
+            ),
+            interval=BURST_INTERVAL,
+        ),
+        card(
+            f"Acceptance ({ACCEPTANCE_INTERVAL})",
+            units.PercentUnit,
+            splash.acceptance_rate(),
+            interval=ACCEPTANCE_INTERVAL,
+        )
         .min(0)
         .max(1)
-        .thresholds(colored_thresholds(ACCEPTANCE_STEPS)),
-        instrument("Requests waiting", units.Short, splash.queue_depth())
+        .thresholds(colored_thresholds(ACCEPTANCE_STEPS))
+        .color_mode(common.BigValueColorMode.VALUE),
+        card(f"KV hit % ({splash.LOOKUP_WINDOW_LABEL})", units.PercentUnit, splash.cache_hit_ratio(), sparkline=False),
+        card("TTFT p95", units.Milliseconds, splash.gauge(splash.TTFT_P95_MILLISECONDS))
         .min(0)
-        .max(20)
-        .thresholds(colored_thresholds(QUEUE_STEPS)),
-        signal("Scheduler queued", units.Short, splash.gauge(splash.SCHEDULER_QUEUED)),
-        signal("Scheduler prefilling", units.Short, splash.gauge(splash.SCHEDULER_PREFILLING)),
-        signal("Scheduler decoding", units.Short, splash.gauge(splash.SCHEDULER_DECODING)),
-        state_gauge("Memory pressure", splash.memory_pressure_level(), MEMORY_PRESSURE_LEVELS),
-        state_gauge("Ready", splash.gauge(splash.READY), READINESS_LEVELS),
-        state_gauge("Metal health", splash.gauge(splash.METAL_HEALTHY), METAL_HEALTH_LEVELS),
-        state_gauge("Thermal state", splash.thermal_state_level(), THERMAL_STATE_LEVELS),
+        .max(20_000)
+        .thresholds(colored_thresholds(TTFT_STEPS))
+        .color_mode(common.BigValueColorMode.VALUE),
+        card("ITL p95", units.Milliseconds, splash.gauge(splash.ITL_P95_MILLISECONDS))
+        .min(0)
+        .max(100)
+        .thresholds(colored_thresholds(ITL_STEPS))
+        .color_mode(common.BigValueColorMode.VALUE),
     ]
 
 
-def request_traffic_charts() -> list:
+def latency_charts() -> list:
+    """Where a prompt's waiting time is spent, one chart per stage."""
     return [
         with_series(
             chart(
                 "Request traffic",
                 "Submitted, completed, failed and cancelled requests per minute.",
                 units.RequestsPerSecond,
+                height=DETAIL_HEIGHT,
             ),
             (splash.counter_rate(splash.REQUESTS_SUBMITTED_TOTAL), "submitted"),
             (splash.counter_rate(splash.REQUESTS_COMPLETED_TOTAL), "completed"),
@@ -300,6 +362,7 @@ def request_traffic_charts() -> list:
                 "Request duration",
                 "End-to-end HTTP duration from splash_http_request_seconds buckets.",
                 units.Seconds,
+                height=DETAIL_HEIGHT,
             ),
             (splash.quantile(0.5, splash.HTTP_REQUEST_SECONDS), "p50"),
             (splash.quantile(0.9, splash.HTTP_REQUEST_SECONDS), "p90"),
@@ -311,6 +374,7 @@ def request_traffic_charts() -> list:
                 "Time to first token",
                 "TTFT percentiles from the HTTP histogram, with the server's own p95 gauge for comparison.",
                 units.Milliseconds,
+                height=DETAIL_HEIGHT,
             ),
             (splash.milliseconds(splash.quantile(0.5, splash.HTTP_TTFT_SECONDS)), "p50"),
             (splash.milliseconds(splash.quantile(0.9, splash.HTTP_TTFT_SECONDS)), "p90"),
@@ -322,22 +386,50 @@ def request_traffic_charts() -> list:
                 "Output interval",
                 "Inter-token latency from splash_output_interval_seconds buckets.",
                 units.Milliseconds,
+                height=DETAIL_HEIGHT,
             ),
             (splash.milliseconds(splash.quantile(0.5, splash.OUTPUT_INTERVAL_SECONDS)), "p50"),
             (splash.milliseconds(splash.quantile(0.9, splash.OUTPUT_INTERVAL_SECONDS)), "p90"),
             (splash.milliseconds(splash.quantile(0.99, splash.OUTPUT_INTERVAL_SECONDS)), "p99"),
             (splash.gauge(splash.ITL_P95_MILLISECONDS), "p95 (server gauge)"),
         ),
+        with_series(
+            chart(
+                "Decode cost per token",
+                "Wall-clock milliseconds per emitted token, plus the stage wall clocks.",
+                units.Milliseconds,
+                height=DETAIL_HEIGHT,
+            ),
+            (splash.milliseconds_per_output_token(), "ms per token"),
+            (splash.counter_rate(splash.DECODE_WALL_MILLISECONDS_TOTAL), "decode wall"),
+            (splash.counter_rate(splash.PREFILL_WALL_MILLISECONDS_TOTAL), "prefill wall"),
+        ),
+        with_series(
+            chart(
+                "Speculative decoding",
+                "Drafted versus accepted tokens and the draft context rows materialised. "
+                "The acceptance ratio itself lives on the throughput chart.",
+                units.Short,
+                height=DETAIL_HEIGHT,
+            ),
+            (splash.counter_rate(splash.DRAFTED_TOKENS_TOTAL), "drafted"),
+            (splash.counter_rate(splash.ACCEPTED_DRAFT_TOKENS_TOTAL), "accepted"),
+            (splash.counter_rate(splash.DRAFT_CONTEXT_ROWS_TOTAL), "context rows"),
+        ),
     ]
 
 
-def token_flow_charts() -> list:
+def cockpit_charts() -> list:
+    """The two charts whose every question starts on the same screen as the
+    cards: is generation fast and is memory near its ceiling."""
     return [
         with_series(
             chart(
                 "Token throughput",
-                "Tokens per wall-clock second spent prefilling or decoding, over 20s, "
-                "the dashed ema pair smoothing burst-to-burst jitter.",
+                "Tokens per wall-clock second spent prefilling or decoding, over 20s. "
+                "Each point is drawn as a step because it summarises the window behind "
+                "it; the dashed ema pair is interpolated, and acceptance rides the right "
+                "axis so a decode dip can be read against the drafting that caused it.",
                 TOKENS_PER_SECOND_UNIT,
                 legend_stats=RANGE_STATS,
             ),
@@ -369,14 +461,52 @@ def token_flow_charts() -> list:
                 ),
                 DECODE_EMA_LEGEND,
             ),
+            interval=BURST_INTERVAL,
         )
-        .override_by_name(PREFILL_EMA_LEGEND, line_pattern(DASHED_LINE))
-        .override_by_name(DECODE_EMA_LEGEND, line_pattern(DASHED_LINE)),
+        .line_interpolation(common.LineInterpolation.STEP_BEFORE)
+        .with_target(
+            query(splash.smoothed_acceptance_rate(), ACCEPTANCE_EMA_LEGEND, "E", interval=ACCEPTANCE_INTERVAL)
+        )
+        .override_by_name(PREFILL_EMA_LEGEND, line_pattern(DASHED_LINE) + linear_interpolation())
+        .override_by_name(DECODE_EMA_LEGEND, line_pattern(DASHED_LINE) + linear_interpolation())
+        .override_by_name(ACCEPTANCE_EMA_LEGEND, right_axis(units.PercentUnit, DASHED_LINE)),
         with_series(
             chart(
-                "KV cache reuse",
-                "Tokens served from the KV cache versus the cold work they replaced.",
+                "Unified memory",
+                "The ceiling, the live footprint and the headroom the server reports: "
+                "limit minus current is not the reported headroom, so both are drawn "
+                "rather than derived. The axis fits the data because a level's baseline "
+                "is dead space, unlike a rate's.",
+                units.BytesIEC,
+                floor_at_zero=False,
+            ),
+            (splash.gauge(splash.MEMORY_LIMIT_BYTES), "limit"),
+            (splash.gauge(splash.MEMORY_CURRENT_BYTES), "current"),
+            (splash.gauge(splash.MEMORY_HEADROOM_BYTES), "headroom"),
+            (splash.gauge(splash.MEMORY_PEAK_BYTES), "peak"),
+        )
+        .with_target(
+            query(
+                splash.counter_increase(splash.MEMORY_DENIED_RESERVATIONS_TOTAL), "denied reservations", "E"
+            )
+        )
+        .override_by_name("denied reservations", right_axis(units.Short, DOTTED_LINE)),
+    ]
+
+
+def internals_charts() -> list:
+    """How the engine spends its bookkeeping: queues, cache reuse, allocator
+    work, footprint. Shorter than the cockpit charts because each answers a
+    narrower question."""
+    return [
+        scheduler_states(),
+        with_series(
+            chart(
+                "KV cache reuse & lookups",
+                "Tokens served from the KV cache versus the cold work they replaced, "
+                "and the prefix work removed before it was looked up.",
                 units.Short,
+                height=MINOR_CHART_HEIGHT,
             ),
             (splash.counter_rate(splash.CACHE_REUSED_TOKENS_TOTAL), "reused tokens"),
             (splash.counter_rate(splash.CACHE_DEDUPLICATED_KV_TOKENS_TOTAL), "deduplicated kv tokens"),
@@ -384,62 +514,10 @@ def token_flow_charts() -> list:
         ),
         with_series(
             chart(
-                "Decode cost per token",
-                "Wall-clock milliseconds per emitted token, plus the stage wall clocks.",
-                units.Milliseconds,
-            ),
-            (splash.milliseconds_per_output_token(), "ms per token"),
-            (splash.counter_rate(splash.DECODE_WALL_MILLISECONDS_TOTAL), "decode wall"),
-            (splash.counter_rate(splash.PREFILL_WALL_MILLISECONDS_TOTAL), "prefill wall"),
-        ),
-        with_series(
-            chart(
-                "Speculative decoding",
-                "Drafted versus accepted tokens and the draft context rows materialised, "
-                "with the acceptance ratio on its own right axis.",
-                units.Short,
-            ),
-            (splash.counter_rate(splash.DRAFTED_TOKENS_TOTAL), "drafted"),
-            (splash.counter_rate(splash.ACCEPTED_DRAFT_TOKENS_TOTAL), "accepted"),
-            (splash.counter_rate(splash.DRAFT_CONTEXT_ROWS_TOTAL), "context rows"),
-            (splash.smoothed_acceptance_rate(), ACCEPTANCE_EMA_LEGEND),
-            (splash.acceptance_rate(), ACCEPTANCE_WINDOW_LEGEND),
-        )
-        .override_by_name(ACCEPTANCE_EMA_LEGEND, right_axis_ratio(DASHED_LINE))
-        .override_by_name(ACCEPTANCE_WINDOW_LEGEND, right_axis_ratio(DOTTED_LINE)),
-    ]
-
-
-def kv_and_admission_charts() -> list:
-    return [
-        with_series(
-            chart(
-                "Memory & KV footprint",
-                "Process, KV cache and disk footprint of the inference server.",
-                units.BytesIEC,
-            ),
-            (splash.gauge(splash.MEMORY_CURRENT_BYTES), "process"),
-            (splash.gauge(splash.MEMORY_PEAK_BYTES), "process peak"),
-            (splash.gauge(splash.KV_ALLOCATED_BYTES), "kv allocated"),
-            (splash.gauge(splash.DISK_USED_BYTES), "disk used"),
-        ),
-        with_series(
-            chart(
-                "Memory ceiling & headroom",
-                "The limit, the live footprint and the headroom the server reports. "
-                "Limit minus current is not equal to the reported headroom, so both "
-                "are drawn instead of deriving one from the other.",
-                units.BytesIEC,
-            ),
-            (splash.gauge(splash.MEMORY_LIMIT_BYTES), "limit"),
-            (splash.gauge(splash.MEMORY_CURRENT_BYTES), "current"),
-            (splash.gauge(splash.MEMORY_HEADROOM_BYTES), "headroom"),
-        ),
-        with_series(
-            chart(
                 "KV page & extent churn",
                 "Maintenance work on the KV allocator: moves, allocations, compactions, releases.",
                 units.Short,
+                height=MINOR_CHART_HEIGHT,
             ),
             (splash.counter_rate(splash.KV_PAGES_MOVED_TOTAL), "pages moved"),
             (splash.counter_rate(splash.KV_EXTENT_ALLOCATIONS_TOTAL), "allocations"),
@@ -451,6 +529,7 @@ def kv_and_admission_charts() -> list:
                 "State store churn",
                 "Published, evicted and live entries in the shared state store.",
                 units.Short,
+                height=MINOR_CHART_HEIGHT,
             ),
             (splash.counter_rate(splash.STATE_PUBLICATIONS_TOTAL), "publications"),
             (splash.counter_rate(splash.STATE_EVICTIONS_TOTAL), "evictions"),
@@ -459,20 +538,37 @@ def kv_and_admission_charts() -> list:
         with_series(
             chart(
                 "Admission control & capacity",
-                "Requests waiting on admission, plus capacity denials and scheduler batches.",
+                "Requests waiting on admission or scheduling, plus capacity denials "
+                "and scheduler batch counters. `waiting` is the aggregate of five "
+                "queue gauges, so it can be non-zero while the scheduler's own "
+                "queued count reads zero.",
                 units.Short,
+                height=MINOR_CHART_HEIGHT,
             ),
-            (splash.queue_depth(), "waiting"),
+            (splash.queue_depth(), "waiting (aggregate)"),
             (splash.gauge(splash.ADMISSION_RESTORING), "restoring"),
             (splash.counter_rate(splash.CAPACITY_FAILURES_TOTAL), "capacity failures"),
             (splash.counter_rate(splash.MEMORY_DENIED_RESERVATIONS_TOTAL), "denied reservations"),
             (splash.counter_rate(splash.SCHEDULER_DECODE_BATCHES_TOTAL), "decode batches"),
             (splash.counter_rate(splash.SCHEDULER_PREFILL_BATCHES_TOTAL), "prefill batches"),
         ),
+        with_series(
+            chart(
+                "Cache & disk footprint",
+                "Bytes held by the KV allocator and the disk cache against their ceilings.",
+                units.BytesIEC,
+                height=MINOR_CHART_HEIGHT,
+                floor_at_zero=False,
+            ),
+            (splash.gauge(splash.KV_ALLOCATED_BYTES), "kv allocated"),
+            (splash.gauge(splash.KV_RECLAIMABLE_BYTES), "kv reclaimable"),
+            (splash.gauge(splash.DISK_USED_BYTES), "disk used"),
+            (splash.gauge(splash.DISK_LIMIT_BYTES), "disk limit"),
+        ),
     ]
 
 
-def histogram_panels() -> list:
+def distribution_panels() -> list:
     return [
         with_distributions(
             distribution(
@@ -502,26 +598,17 @@ def histogram_panels() -> list:
             ),
             splash.pre_processing_bucket_counts(),
         ),
-        bucket_snapshot(
-            "TTFT bucket counts (last 1m)",
-            "One bar per upper bound; `_bucket` is cumulative, so bars form a CDF.",
-            splash.bucket_counts(splash.HTTP_TTFT_SECONDS),
-        ),
-        bucket_snapshot(
-            "Request duration bucket counts (last 1m)",
-            "One bar per upper bound; the last bar is the total request count.",
-            splash.bucket_counts(splash.HTTP_REQUEST_SECONDS),
-        ),
     ]
 
 
 def panel_rows() -> list[tuple[str, list]]:
+    """Cockpit first: state, readings, and the two charts that explain them.
+    Everything below answers a narrower question and is meant to be scrolled to."""
     return [
-        ("Capacity signals", capacity_signals()),
-        ("Token & cache flow", token_flow_charts()),
-        ("KV, memory & admission", kv_and_admission_charts()),
-        ("Request traffic", request_traffic_charts()),
-        ("Histogram distributions", histogram_panels()),
+        ("Cockpit", cockpit_states_and_cards() + cockpit_charts()),
+        ("Latency & request traffic", latency_charts()),
+        ("Engine internals", internals_charts()),
+        ("Distributions", distribution_panels()),
     ]
 
 
@@ -530,8 +617,8 @@ def build_dashboard() -> dashboard.Dashboard:
         dashboard.Dashboard("Splash LLM inference server (SDK)")
         .uid("splash-llm-inference-sdk")
         .tags(["splash", "llm-inference", "generated"])
-        .refresh("1m")
-        .time("now-1h", "now")
+        .refresh("10s")
+        .time("now-30m", "now")
         .timezone("browser")
         .tooltip(dashboard_model.DashboardCursorSync.CROSSHAIR)
     )

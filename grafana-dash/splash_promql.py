@@ -10,10 +10,12 @@ ONE_MINUTE = "[1m]"
 
 # Ratios of sparse events need a window wide enough to hold both outcomes:
 # a minute of idle decoding has no cache lookups at all.
-LOOKUP_WINDOW = "[1h]"
+LOOKUP_WINDOW_LABEL = "1h"
+LOOKUP_WINDOW = f"[{LOOKUP_WINDOW_LABEL}]"
 
 # Short window: bursty generation averages away inside a minute.
-BURST_WINDOW = "[20s]"
+BURST_INTERVAL_SECONDS = 20
+BURST_WINDOW = f"[{BURST_INTERVAL_SECONDS}s]"
 
 # Exponential moving average weight for the smoothed throughput series.
 SMOOTHING_ALPHA = 0.2
@@ -81,7 +83,10 @@ MEMORY_HEADROOM_BYTES = "splash_memory_headroom_bytes"
 MEMORY_PEAK_BYTES = "splash_memory_peak_bytes"
 MEMORY_PRESSURE = "splash_memory_pressure"
 KV_ALLOCATED_BYTES = "splash_kv_allocated_bytes"
+KV_RECLAIMABLE_BYTES = "splash_kv_reclaimable_bytes"
 DISK_USED_BYTES = "splash_disk_used_bytes"
+DISK_LIMIT_BYTES = "splash_disk_limit_bytes"
+DISK_WRITES_GATED = "splash_disk_writes_gated"
 
 KV_PAGES_ALLOCATED = "splash_kv_pages_allocated"
 KV_PAGES_CACHE = "splash_kv_pages_cache"
@@ -107,6 +112,12 @@ PRE_PROCESSING_STAGES = "splash_(preparation|tokenization|template|grammar)_seco
 def counter_rate(counter_total: str) -> str:
     """Requests, tokens and rows are monotonic counters: always read as a rate."""
     return f"sum(rate({counter_total}{ONE_MINUTE}))"
+
+
+def counter_increase(counter_total: str) -> str:
+    """`increase()` counts what actually happened per sample, so a counter reset
+    cannot inflate a sparse event count the way `rate()` extrapolates it."""
+    return f"sum(increase({counter_total}{ONE_MINUTE}))"
 
 
 def gauge(metric: str) -> str:
@@ -263,6 +274,18 @@ def thermal_state_level() -> str:
         f" + 2 * avg({thermal_state('serious')})"
         f" + avg({thermal_state('fair')})"
     )
+
+
+def disk_writes_gated(state: str) -> str:
+    """`splash_disk_writes_gated` reports whether disk writes are being throttled
+    through a label value; exactly one of these selects 1."""
+    return f'{DISK_WRITES_GATED}{{state="{state}"}}'
+
+
+def disk_writes_gated_level() -> str:
+    """Collapses the disk-write gating switch to one number: 0 open, 1 budget
+    (throttled to a budget), 2 closed; uncoupled contributes nothing."""
+    return f"2 * avg({disk_writes_gated('closed')}) + avg({disk_writes_gated('budget')})"
 
 
 def memory_utilization() -> str:
