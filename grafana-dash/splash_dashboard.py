@@ -54,9 +54,11 @@ INTERVAL_COUNT_UNIT = "intervals"
 BUCKET_STEP = "1m"
 HEATMAP_MAX_DATA_POINTS = 100
 
-# Stat columns of the legend table, named after Grafana's reduce operations:
-# they state a rate's range as numbers instead of leaving it to be eyeballed.
-RANGE_STATS = ("min", "max")
+# Stat columns of the legend table, named after Grafana's reduce operations: the
+# range states what a series did at its best and worst, and `lastNotNull` -- which
+# Grafana heads as "Last *" -- is where it stands now, the number a big-value
+# panel would otherwise have to carry.
+OVERVIEW_STATS = ("min", "max", "lastNotNull")
 
 FULL_WIDTH = 12
 CARD_WIDTH = 4
@@ -123,6 +125,9 @@ ACCEPTANCE_EMA_LEGEND = f"acceptance rate (EMA {splash.SMOOTHING_ALPHA})"
 REUSE_SHARE_LEGEND = f"reuse share ({splash.REUSE_TREND_WINDOW_LABEL})"
 DASHED_LINE = common.LineStyle(fill="dash", dash=[10, 10])
 DOTTED_LINE = common.LineStyle(fill="dot", dash=[0, 10])
+# A tighter dot for the denial bars: at a 1m step each bar is narrow, and a
+# 0,10 pattern leaves most of its edge undrawn at the panel's width.
+DOTTED_EDGE = common.LineStyle(fill="dot", dash=[0, 3, 3])
 
 # The memory panel's five readings are named here because the field overrides
 # address them by name: the stack's members are selected with a regexp built from
@@ -599,7 +604,7 @@ def overview_charts() -> list:
                 "trend, and acceptance rides its own right axis so a decode dip is "
                 "read against the drafting that caused it.",
                 TOKENS_PER_SECOND_UNIT,
-                legend_stats=RANGE_STATS,
+                legend_stats=OVERVIEW_STATS,
             ),
             (
                 splash.average_tokens_per_wall_second(
@@ -632,7 +637,7 @@ def overview_charts() -> list:
                 "counter's own per-minute total: how much prompt data arrived, which "
                 "the ratio only reveals once the stage's wall clock is divided out.",
                 TOKENS_PER_SECOND_UNIT,
-                legend_stats=RANGE_STATS,
+                legend_stats=OVERVIEW_STATS,
             ),
             (
                 splash.average_tokens_per_wall_second(
@@ -673,7 +678,7 @@ def overview_charts() -> list:
                 "spikes prefill together, which the request-level hit ratio cannot "
                 "show because one cold miss is one request in a hundred.",
                 TOKENS_PER_SECOND_UNIT,
-                legend_stats=RANGE_STATS,
+                legend_stats=OVERVIEW_STATS,
             ),
             (splash.counter_rate(splash.CACHE_REUSED_TOKENS_TOTAL, splash.BURST_WINDOW), "reused (20s)"),
             interval=BURST_INTERVAL,
@@ -699,6 +704,7 @@ def overview_charts() -> list:
                 "reservation is drawn as a bar on its own axis because it happens at a "
                 "moment rather than being held.",
                 units.BytesIEC,
+                legend_stats=OVERVIEW_STATS,
                 floor_at_zero=False,
             ),
             (splash.gauge(splash.MEMORY_LIMIT_BYTES), MEMORY_LIMIT_LEGEND),
@@ -716,7 +722,7 @@ def overview_charts() -> list:
         )
         .override_by_name(MEMORY_PEAK_LEGEND, line_pattern(DASHED_LINE))
         .override_by_name(
-            DENIED_RESERVATIONS_LEGEND, right_axis(units.Short, DOTTED_LINE) + drawn_as_bars()
+            DENIED_RESERVATIONS_LEGEND, right_axis(units.Short, DOTTED_EDGE) + drawn_as_bars()
         ),
     ]
 
