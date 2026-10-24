@@ -144,10 +144,11 @@ MEMORY_STACK_PATTERN = f"({MEMORY_CURRENT_LEGEND}|{MEMORY_HEADROOM_LEGEND})"
 # enough that the lines crossing it stay visible.
 STACK_FILL_OPACITY = 20
 
-# A counter read as its own delta per minute needs a step equal to its window:
-# a finer step repeats one window's total across several points, a coarser one
-# hides the window entirely. Derived from the window so the two cannot drift.
-VOLUME_INTERVAL = splash.ONE_MINUTE.strip("[]")
+# A series whose window is a minute -- a `rate(...[1m])` scaled to per-minute, or
+# an `increase(...[1m])` total -- wants a step equal to that window: a finer
+# step repeats one window's total across several points, a coarser one hides
+# the window entirely. Derived from the window so the two cannot drift.
+PER_MINUTE_INTERVAL = splash.ONE_MINUTE.strip("[]")
 
 # A background band: fuller than the stack's fill, because nothing has to be read
 # through it -- it sits behind the lines rather than between them.
@@ -155,7 +156,7 @@ BACKGROUND_FILL_OPACITY = 25
 
 # The legend names the window, because the series is a per-minute total rather
 # than a rate: the panel's other two series are tok/s on the left axis.
-PREFILL_VOLUME_LEGEND = f"volume ({VOLUME_INTERVAL})"
+PREFILL_VOLUME_LEGEND = f"volume ({PER_MINUTE_INTERVAL})"
 
 
 def query(
@@ -516,14 +517,19 @@ def latency_charts() -> list:
         with_series(
             chart(
                 "Request traffic",
-                "Submitted, completed, failed and cancelled requests per minute.",
-                units.RequestsPerSecond,
+                "Submitted, completed, failed and cancelled requests per minute. "
+                "`rate()` is always per second, so the counters are scaled by 60 and "
+                "the axis is labelled in the same units the sentence claims; the window "
+                "and the step are both 1m, so each point is a disjoint minute rather "
+                "than a sliding one.",
+                units.RequestsPerMinute,
                 height=CHART_HEIGHT,
             ),
-            (splash.counter_rate(splash.REQUESTS_SUBMITTED_TOTAL), "submitted"),
-            (splash.counter_rate(splash.REQUESTS_COMPLETED_TOTAL), "completed"),
-            (splash.counter_rate(splash.REQUESTS_FAILED_TOTAL), "failed"),
-            (splash.counter_rate(splash.REQUESTS_CANCELLED_TOTAL), "cancelled"),
+            (splash.counter_per_minute(splash.REQUESTS_SUBMITTED_TOTAL), "submitted"),
+            (splash.counter_per_minute(splash.REQUESTS_COMPLETED_TOTAL), "completed"),
+            (splash.counter_per_minute(splash.REQUESTS_FAILED_TOTAL), "failed"),
+            (splash.counter_per_minute(splash.REQUESTS_CANCELLED_TOTAL), "cancelled"),
+            interval=PER_MINUTE_INTERVAL,
         ),
         with_series(
             chart(
@@ -661,7 +667,7 @@ def overview_charts() -> list:
                 splash.counter_increase(splash.PREFILL_INPUT_TOKENS_TOTAL),
                 PREFILL_VOLUME_LEGEND,
                 "C",
-                interval=VOLUME_INTERVAL,
+                interval=PER_MINUTE_INTERVAL,
             )
         )
         .override_by_name(PREFILL_EMA_LEGEND, line_pattern(DASHED_LINE) + linear_interpolation())
