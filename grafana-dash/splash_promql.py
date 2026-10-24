@@ -145,18 +145,28 @@ def total_of(*metrics: str) -> str:
     return " + ".join(gauge(metric) for metric in metrics)
 
 
-def bucket_counts(histogram_seconds: str, window: str = ONE_MINUTE) -> str:
-    """Cumulative bucket rates; the `le` labels become the heatmap's y axis."""
+def bucket_rates(histogram_seconds: str, window: str = ONE_MINUTE) -> str:
+    """Cumulative bucket rates, the input to `histogram_quantile`: `rate()`
+    extrapolates across the step, which is what keeps a percentile line continuous
+    even in a window that holds a single sample."""
     return f"sum by (le) (rate({histogram_seconds}_bucket{window}))"
 
 
+def bucket_counts(histogram_seconds: str, window: str = ONE_MINUTE) -> str:
+    """Whole samples per window, which is what a heatmap cell should hold. `increase()`
+    counts what actually happened instead of extrapolating a rate: at a request a
+    minute a rate is 0.02-something, and one 10-minute request would then colour the
+    same as twenty 50 ms ones -- the difference the heatmap exists to show."""
+    return f"sum by (le) (increase({histogram_seconds}_bucket{window}))"
+
+
 def quantile(fraction: float, histogram_seconds: str, window: str = ONE_MINUTE) -> str:
-    return f"histogram_quantile({fraction}, {bucket_counts(histogram_seconds, window)})"
+    return f"histogram_quantile({fraction}, {bucket_rates(histogram_seconds, window)})"
 
 
-def summed_bucket_counts(histogram_regex: str) -> str:
+def summed_bucket_counts(histogram_regex: str, window: str = ONE_MINUTE) -> str:
     """Sum related histograms into one distribution view via the `__name__` regex."""
-    return f'sum by (le) (rate({{__name__=~"{histogram_regex}_bucket"}}{ONE_MINUTE}))'
+    return f'sum by (le) (increase({{__name__=~"{histogram_regex}_bucket"}}{window}))'
 
 
 def pre_processing_bucket_counts() -> str:

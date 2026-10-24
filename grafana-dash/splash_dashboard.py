@@ -33,6 +33,23 @@ QUERY_REFERENCE_IDS = "ABCDEFGH"
 # used verbatim as the value's suffix, so token rates can name their own unit.
 TOKENS_PER_SECOND_UNIT = "tok/s"
 
+# A heatmap cell counts whole samples for one step. Grafana's unit registry has
+# no entry for that, and the panel's unit used to be the histogram's own -- which
+# is how a value of 0.0167 came out labelled "16.7 ms". An unrecognised id is
+# used verbatim as the value's suffix, the way `tok/s` is, so cells and the colour
+# legend read as requests.
+REQUEST_COUNT_UNIT = "requests"
+
+# The one distribution that does not sample requests: `splash_output_interval_seconds`
+# takes a sample per emitted token, so its cells would be mislabelled as requests.
+INTERVAL_COUNT_UNIT = "intervals"
+
+# The step a heatmap draws has to equal the `increase()` window its query sums:
+# a finer step would count one request in several overlapping windows. 100 points
+# is more resolution than an hour of per-request traffic has to offer.
+BUCKET_STEP = "1m"
+HEATMAP_MAX_DATA_POINTS = 100
+
 # Stat columns of the legend table, named after Grafana's reduce operations:
 # they state a rate's range as numbers instead of leaving it to be eyeballed.
 RANGE_STATS = ("min", "max")
@@ -42,7 +59,10 @@ CARD_WIDTH = 4
 GRID_WIDTH = 24
 STRIP_HEIGHT = 3
 CARD_HEIGHT = 3
-CHART_HEIGHT = 6
+# Two rows taller than six: the shape of an hour of traffic is what these charts
+# are read for, and the bucket heatmaps stack about forty `le` bounds down the
+# y axis, which six rows renders as slivers.
+CHART_HEIGHT = 8
 MINOR_CHART_HEIGHT = 5
 FIRST_PANEL_ID = 1
 
@@ -93,7 +113,22 @@ DECODE_EMA_LEGEND = f"decode (EMA {splash.SMOOTHING_ALPHA})"
 ACCEPTANCE_EMA_LEGEND = f"acceptance rate (EMA {splash.SMOOTHING_ALPHA})"
 REUSE_SHARE_LEGEND = f"reuse share ({splash.REUSE_TREND_WINDOW_LABEL})"
 DASHED_LINE = common.LineStyle(fill="dash", dash=[10, 10])
-DOTTED_LINE = common.LineStyle(fill="dot", dash=[1, 4])
+DOTTED_LINE = common.LineStyle(fill="dot", dash=[0, 10])
+
+# The memory panel's five readings are named here because the field overrides
+# address them by name: the stack's members are selected with a regexp built from
+# these same legends, so a renamed series cannot silently leave the stack.
+MEMORY_LIMIT_LEGEND = "limit"
+MEMORY_CURRENT_LEGEND = "current"
+MEMORY_HEADROOM_LEGEND = "headroom"
+MEMORY_PEAK_LEGEND = "peak"
+DENIED_RESERVATIONS_LEGEND = "denied reservations"
+MEMORY_STACK_GROUP = "A"
+MEMORY_STACK_PATTERN = f"({MEMORY_CURRENT_LEGEND}|{MEMORY_HEADROOM_LEGEND})"
+
+# A stacked band that is meant to be read, not compared point-for-point: light
+# enough that the lines crossing it stay visible.
+STACK_FILL_OPACITY = 20
 
 
 def query(
@@ -113,11 +148,15 @@ def with_series(panel, *series_specs: tuple[str, str], interval: str | None = No
     return panel
 
 
-def with_distributions(panel, *expressions: str):
-    """Attach cumulative bucket series; the `le` labels become the y axis."""
+def with_distributions(panel, *expressions: str, interval: str = BUCKET_STEP):
+    """Attach cumulative bucket series; the `le` labels become the y axis. The
+    step is pinned to the query's window, so an `increase()` count is neither
+    split across nor repeated inside the cells it is drawn into."""
     for ref_id, expression in zip(QUERY_REFERENCE_IDS, expressions):
         panel.with_target(
-            query(expression, "{{le}}", ref_id).format(prometheus_model.PromQueryFormat.HEATMAP)
+            query(expression, "{{le}}", ref_id, interval=interval).format(
+                prometheus_model.PromQueryFormat.HEATMAP
+            )
         )
     return panel
 
@@ -298,22 +337,48 @@ def right_axis(unit: str, line_style: common.LineStyle) -> list[dashboard_model.
     ]
 
 
-def distribution(title: str, description: str) -> heatmap.Panel:
+def stacked_group(group: str, fill_opacity: float) -> list[dashboard_model.DynamicConfigValue]:
+    """Join the matched fields into one named stack: only what the matcher selects
+    rides the stack, so a series on its own scale stays put, and the top edge of
+    the stack is the sum of its members -- for memory, the whole budget the server
+    sees at once instead of two levels compared by eye."""
+    return [
+        dashboard_model.DynamicConfigValue(
+            id_val="custom.stacking",
+            value=common.StackingConfig(mode=common.StackingMode.NORMAL, group=group),
+        ),
+        dashboard_model.DynamicConfigValue(id_val="custom.fillOpacity", value=fill_opacity),
+    ]
+
+
+def drawn_as_bars() -> list[dashboard_model.DynamicConfigValue]:
+    """Draw a counter as bars: a denial happens at a moment, and a line joining
+    it back down to zero reads as a level that was held."""
+    return [
+        dashboard_model.DynamicConfigValue(id_val="custom.drawStyle", value=common.GraphDrawStyle.BARS)
+    ]
+
+
+def distribution(title: str, description: str, value_name: str = REQUEST_COUNT_UNIT) -> heatmap.Panel:
     """A histogram's `le` labels are the upper bound of each bucket -- `le="0.005"`
     counts samples of 5 ms or less -- and they are cumulative, so the y axis reads
-    as a CDF. The cell value is not a duration: it is how many samples per second
-    landed at or below that bound, which is why the value unit is a rate while the
-    y axis keeps the histogram's own time unit."""
+    as a CDF. A cell counts the samples that landed at or below its bound during
+    one step, so the cell's unit and the y axis's unit are deliberately different:
+    a count is not a duration, and a bucket bound is not a rate. `rows_frame.value`
+    is the name given to that count, so the tooltip says what was counted instead
+    of borrowing the label's name."""
     return (
         heatmap.Panel()
         .title(title)
         .description(description)
-        .unit(units.RequestsPerSecond)
+        .unit(value_name)
         .datasource(PROMETHEUS_DATASOURCE)
         .span(FULL_WIDTH)
         .height(CHART_HEIGHT)
+        .max_data_points(HEATMAP_MAX_DATA_POINTS)
+        .cell_values(heatmap.CellValues().unit(value_name).decimals(0))
         .rows_frame(
-            heatmap.RowsHeatmapOptions().value("le").layout(common.HeatmapCellLayout.LE)
+            heatmap.RowsHeatmapOptions().value(value_name).layout(common.HeatmapCellLayout.LE)
         )
         .y_axis(heatmap.YAxisConfig().unit(units.Seconds).axis_label("Bucket upper bound"))
         .color(
@@ -583,24 +648,33 @@ def overview_charts() -> list:
         with_series(
             chart(
                 "Unified memory",
-                "The ceiling, the live footprint and the headroom the server reports: "
-                "limit minus current is not the reported headroom, so both are drawn "
-                "rather than derived. The axis fits the data because a level's baseline "
-                "is dead space, unlike a rate's.",
+                "The ceiling and the live footprint are drawn, not derived: limit "
+                "minus current is not the headroom the server reports. `current` and "
+                "the reported `headroom` are stacked into one group, so the top of the "
+                "band is the whole budget the server sees at that moment; `peak` is dashed "
+                "because it is a high-water mark rather than a level, and a denied "
+                "reservation is drawn as a bar on its own axis because it happens at a "
+                "moment rather than being held.",
                 units.BytesIEC,
                 floor_at_zero=False,
             ),
-            (splash.gauge(splash.MEMORY_LIMIT_BYTES), "limit"),
-            (splash.gauge(splash.MEMORY_CURRENT_BYTES), "current"),
-            (splash.gauge(splash.MEMORY_HEADROOM_BYTES), "headroom"),
-            (splash.gauge(splash.MEMORY_PEAK_BYTES), "peak"),
+            (splash.gauge(splash.MEMORY_LIMIT_BYTES), MEMORY_LIMIT_LEGEND),
+            (splash.gauge(splash.MEMORY_CURRENT_BYTES), MEMORY_CURRENT_LEGEND),
+            (splash.gauge(splash.MEMORY_HEADROOM_BYTES), MEMORY_HEADROOM_LEGEND),
+            (splash.gauge(splash.MEMORY_PEAK_BYTES), MEMORY_PEAK_LEGEND),
         )
         .with_target(
             query(
-                splash.counter_increase(splash.MEMORY_DENIED_RESERVATIONS_TOTAL), "denied reservations", "E"
+                splash.counter_increase(splash.MEMORY_DENIED_RESERVATIONS_TOTAL), DENIED_RESERVATIONS_LEGEND, "E"
             )
         )
-        .override_by_name("denied reservations", right_axis(units.Short, DOTTED_LINE)),
+        .override_by_regexp(
+            MEMORY_STACK_PATTERN, stacked_group(MEMORY_STACK_GROUP, STACK_FILL_OPACITY)
+        )
+        .override_by_name(MEMORY_PEAK_LEGEND, line_pattern(DASHED_LINE))
+        .override_by_name(
+            DENIED_RESERVATIONS_LEGEND, right_axis(units.Short, DOTTED_LINE) + drawn_as_bars()
+        ),
     ]
 
 
@@ -660,7 +734,7 @@ def internals_charts() -> list:
             (splash.queue_depth(), "waiting (aggregate)"),
             (splash.gauge(splash.ADMISSION_RESTORING), "restoring"),
             (splash.counter_rate(splash.CAPACITY_FAILURES_TOTAL), "capacity failures"),
-            (splash.counter_rate(splash.MEMORY_DENIED_RESERVATIONS_TOTAL), "denied reservations"),
+            (splash.counter_rate(splash.MEMORY_DENIED_RESERVATIONS_TOTAL), DENIED_RESERVATIONS_LEGEND),
             (splash.counter_rate(splash.SCHEDULER_DECODE_BATCHES_TOTAL), "decode batches"),
             (splash.counter_rate(splash.SCHEDULER_PREFILL_BATCHES_TOTAL), "prefill batches"),
         ),
@@ -686,22 +760,27 @@ def distribution_panels() -> list:
             distribution(
                 "Request duration buckets",
                 "Rows are the histogram's `le` upper bounds, cumulative in Prometheus "
-                "so the axis reads as a CDF; a cell's colour is how many requests per "
-                "second fell at or below that bound.",
+                "so the axis reads as a CDF; a cell counts the requests that fell at "
+                "or below that bound in its 1m step, so one slow request is one cell "
+                "rather than a shade of a rate.",
             ),
             splash.bucket_counts(splash.HTTP_REQUEST_SECONDS),
         ),
         with_distributions(
             distribution(
                 "Time to first token buckets",
-                "TTFT distribution; watch for the hot band migrating to larger buckets.",
+                "TTFT distribution, one request per cell: at a request a minute the "
+                "counts are small, and a stalled request shows as its own cell.",
             ),
             splash.bucket_counts(splash.HTTP_TTFT_SECONDS),
         ),
         with_distributions(
             distribution(
                 "Output interval buckets",
-                "Nearly every interval sits in the 50ms bucket, which shows as one band.",
+                "Inter-token intervals: thousands land in a step, so the counts here "
+                "are dense, and nearly every one sits in the 50ms bucket, which shows "
+                "as one band.",
+                value_name=INTERVAL_COUNT_UNIT,
             ),
             splash.bucket_counts(splash.OUTPUT_INTERVAL_SECONDS),
         ),
