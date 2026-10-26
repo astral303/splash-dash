@@ -400,9 +400,12 @@ def line_pattern(style: common.LineStyle) -> list[dashboard_model.DynamicConfigV
 
 
 def linear_interpolation() -> list[dashboard_model.DynamicConfigValue]:
-    """One override property: interpolate as a line. The throughput panel draws
-    its windowed rates as steps, because each point summarises the window behind
-    it; a moving average has no such window to hide."""
+    """One override property: interpolate as a line. Blocks are drawn where a
+    point summarises a window the step does not overlap -- a panel whose step
+    is pinned to its window -- because a line would invent a slope through a
+    span the point does not describe; a moving average, or a window that slides
+    over the next point's window, has no such span to hide behind and keeps a
+    line."""
     return [dashboard_model.DynamicConfigValue(id_val="custom.lineInterpolation", value=common.LineInterpolation.LINEAR)]
 
 
@@ -586,7 +589,10 @@ def latency_charts() -> list:
             (splash.counter_increase(splash.REQUESTS_FAILED_TOTAL), "failed"),
             (splash.counter_increase(splash.REQUESTS_CANCELLED_TOTAL), "cancelled"),
             interval=PER_MINUTE_INTERVAL,
-        ),
+        )
+        # Window equals step, so each point summarises a disjoint minute: a line
+        # would invent a slope through minutes the server never traversed.
+        .line_interpolation(common.LineInterpolation.STEP_BEFORE),
         with_series(
             chart(
                 "Request duration",
@@ -756,7 +762,9 @@ def overview_charts() -> list:
                 interval=REUSE_TREND_INTERVAL,
             )
         )
-        .override_by_name(REUSE_SHARE_LEGEND, right_axis(units.PercentUnit, DASHED_LINE)),
+        .override_by_name(
+            REUSE_SHARE_LEGEND, right_axis(units.PercentUnit, DASHED_LINE) + linear_interpolation()
+        ),
         with_series(
             chart(
                 "Unified memory",
@@ -814,7 +822,8 @@ def internals_charts() -> list:
                 DEDUPLICATED_TOKENS_LEGEND,
             ),
             interval=PER_MINUTE_INTERVAL,
-        ),
+        )
+        .line_interpolation(common.LineInterpolation.STEP_BEFORE),
         with_series(
             chart(
                 "KV page & extent churn",
