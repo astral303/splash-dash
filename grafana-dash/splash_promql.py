@@ -48,9 +48,11 @@ PREFILL_WALL_MILLISECONDS_TOTAL = "splash_prefill_wall_milliseconds_total"
 
 CACHE_REUSED_TOKENS_TOTAL = "splash_cache_reused_tokens_total"
 CACHE_DEDUPLICATED_KV_TOKENS_TOTAL = "splash_cache_deduplicated_kv_tokens_total"
-# Kept for reference only: the engine increments one of these two once per
-# prompt (`Engine.cpp`: `resumeBoundary` decides which), so they are too sparse
-# to read as a rate and too coarse to see a partial refill.
+# Too coarse for a *ratio* -- the engine increments one of the two once per
+# admitted request (`Engine.cpp`: `if (resumeBoundary) ++cacheHits ... else
+# ++coldMisses`), so one prefix divergence is one miss among a hundred hits --
+# but that is exactly what makes them a count of admitted requests, and so the
+# denominator that turns a token counter into a per-request mean.
 CACHE_HITS_TOTAL = "splash_cache_hits_total"
 CACHE_COLD_MISSES_TOTAL = "splash_cache_cold_misses_total"
 
@@ -265,6 +267,25 @@ def prefix_reuse_share(window: str = AMORTIZED_WINDOW) -> str:
     reused = f"sum(increase({CACHE_REUSED_TOKENS_TOTAL}{window}))"
     computed = f"sum(increase({PREFILL_INPUT_TOKENS_TOTAL}{window}))"
     return f"{reused} / ({reused} + {computed})"
+
+
+def reused_tokens_per_request(window: str = REUSE_TREND_WINDOW) -> str:
+    """Mean prefix tokens one request took from the cache, which does not grow
+    just because more turns went through. The denominator is the engine's own
+    per-request counter: `Engine.cpp` runs `++cacheHits; reusedTokens +=
+    resumeBoundary` (or `++coldMisses`) once per admitted request, so
+    `hits + cold_misses` is how many requests the numerator is summed over.
+    Measured here: ~97k tokens per request over 30m, where the same window's
+    tokens-per-minute reading ran to seven figures; over an hour the counter saw
+    11 admitted requests against 10 completed, the difference being a request
+    that did not finish. `clamp_min` keeps a window with no requests at zero
+    rather than a division by nothing."""
+    reused = f"sum(increase({CACHE_REUSED_TOKENS_TOTAL}{window}))"
+    admitted = (
+        f"sum(increase({CACHE_HITS_TOTAL}{window}))"
+        f" + sum(increase({CACHE_COLD_MISSES_TOTAL}{window}))"
+    )
+    return f"{reused} / clamp_min({admitted}, 1)"
 
 
 def _acceptance_ratio(aggregator: str, window: str = ACCEPTANCE_WINDOW) -> str:

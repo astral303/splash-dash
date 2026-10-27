@@ -170,6 +170,9 @@ PREFILL_VOLUME_LEGEND = f"volume ({PER_MINUTE_INTERVAL})"
 # counted over -- the same quantity appears in the internals row.
 REUSED_TOKENS_LEGEND = f"reused ({PER_MINUTE_INTERVAL})"
 DEDUPLICATED_TOKENS_LEGEND = f"deduplicated kv tokens ({PER_MINUTE_INTERVAL})"
+# The mean rather than the running total: this legend names what the division
+# is over, since a bare `reused` would be read as a volume.
+REUSED_PER_REQUEST_LEGEND = f"reused per request ({splash.REUSE_TREND_WINDOW_LABEL})"
 
 
 def query(
@@ -740,20 +743,21 @@ def overview_charts() -> list:
         with_series(
             chart(
                 "Prefix reuse",
-                "Tokens the prompt prefix took from the KV cache, counted per minute: "
-                "reuse happens when a request arrives, so it is a count of events, not "
-                "a flow the engine sustains, and a per-second rate would describe it "
-                "wrongly. The dashed right axis is the 5m share of prompt tokens never "
-                "recomputed. A prefix divergence -- a changed system prompt or tool list "
-                "-- drops the share and spikes prefill together, which the request-level "
-                "hit ratio cannot show because one cold miss is one request in a hundred.",
+                "Mean prefix tokens one request took from the KV cache, over 5m. A "
+                "tokens-per-minute count grew with however many turns went through even "
+                "when every turn reused the same prefix, so the denominator is the "
+                "engine's own request counter -- `cache_hits` + `cache_cold_misses`, one "
+                "of which increments per admitted request. The dashed right axis is the "
+                "5m share of prompt tokens never recomputed; a prefix divergence -- a "
+                "changed system prompt or tool list -- drops the share and spikes prefill "
+                "together, which the request-level hit ratio cannot show because one cold "
+                "miss is one request in a hundred.",
                 TOKEN_COUNT_UNIT,
                 legend_stats=OVERVIEW_STATS,
             ),
-            (splash.counter_increase(splash.CACHE_REUSED_TOKENS_TOTAL), REUSED_TOKENS_LEGEND),
-            interval=PER_MINUTE_INTERVAL,
+            (splash.reused_tokens_per_request(splash.REUSE_TREND_WINDOW), REUSED_PER_REQUEST_LEGEND),
+            interval=REUSE_TREND_INTERVAL,
         )
-        .line_interpolation(common.LineInterpolation.STEP_BEFORE)
         .with_target(
             query(
                 splash.prefix_reuse_share(splash.REUSE_TREND_WINDOW),
@@ -762,9 +766,7 @@ def overview_charts() -> list:
                 interval=REUSE_TREND_INTERVAL,
             )
         )
-        .override_by_name(
-            REUSE_SHARE_LEGEND, right_axis(units.PercentUnit, DASHED_LINE) + linear_interpolation()
-        ),
+        .override_by_name(REUSE_SHARE_LEGEND, right_axis(units.PercentUnit, DASHED_LINE)),
         with_series(
             chart(
                 "Unified memory",
