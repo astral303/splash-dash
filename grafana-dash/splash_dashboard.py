@@ -124,16 +124,13 @@ SCHEDULER_INTERVAL = f"{splash.OCCUPANCY_WINDOW_SECONDS}s"
 # An amortized ratio's windows overlap on purpose: each step moves the same
 # wide window forward, which is what makes its trend readable.
 AMORTIZED_INTERVAL = "5m"
-# A 30m window stepped a minute apart: enough points that the trend can be read
-# as it moves, without re-evaluating that window more often than that.
-REUSE_TREND_INTERVAL = "1m"
 
 # Smoothed series are drawn dashed, and their legend names are shared with the
 # field overrides that style them so label and style cannot drift apart.
 PREFILL_EMA_LEGEND = f"prefill (EMA {splash.SMOOTHING_ALPHA})"
 DECODE_EMA_LEGEND = f"decode (EMA {splash.SMOOTHING_ALPHA})"
 ACCEPTANCE_EMA_LEGEND = f"acceptance rate (EMA {splash.SMOOTHING_ALPHA})"
-REUSE_SHARE_LEGEND = f"reuse share ({splash.AMORTIZED_WINDOW_LABEL})"
+REUSE_SHARE_EMA_LEGEND = f"reuse share (EMA {splash.REUSE_SMOOTHING_ALPHA})"
 DASHED_LINE = common.LineStyle(fill="dash", dash=[10, 10])
 DOTTED_LINE = common.LineStyle(fill="dot", dash=[0, 10])
 # A tighter dot for the denial bars: at a 1m step each bar is narrow, and a
@@ -174,7 +171,7 @@ REUSED_TOKENS_LEGEND = f"reused ({PER_MINUTE_INTERVAL})"
 DEDUPLICATED_TOKENS_LEGEND = f"deduplicated kv tokens ({PER_MINUTE_INTERVAL})"
 # The mean rather than the running total: this legend names what the division
 # is over, since a bare `reused` would be read as a volume.
-REUSED_PER_REQUEST_LEGEND = f"reused per request ({splash.AMORTIZED_WINDOW_LABEL})"
+REUSED_PER_REQUEST_LEGEND = f"reused per request ({PER_MINUTE_INTERVAL})"
 
 
 def query(
@@ -745,32 +742,34 @@ def overview_charts() -> list:
         with_series(
             chart(
                 "Prefix reuse",
-                "Mean prefix tokens one request took from the KV cache, over 30m. A "
-                "tokens-per-minute count grew with however many turns went through even "
-                "when every turn reused the same prefix, so the denominator is the "
-                "engine's own request counter -- `cache_hits` + `cache_cold_misses`, one "
-                "of which increments per admitted request. The window spans ten or so "
-                "of those requests, which is what makes the value a mean rather than one "
-                "turn's carry. The dashed right axis is the "
-                "30m share of prompt tokens never recomputed; a prefix divergence -- a "
-                "changed system prompt or tool list -- drops the share and spikes prefill "
-                "together, which the request-level hit ratio cannot show because one cold "
-                "miss is one request in a hundred.",
+                "Mean prefix tokens one request took from the KV cache, minute by "
+                "minute: a tokens-per-minute count grew with however many turns went "
+                "through even when every turn reused the same prefix, so the denominator "
+                "is the engine's own request counter -- `cache_hits` + `cache_cold_misses`, "
+                "one of which increments per admitted request. One minute wide and drawn "
+                "as blocks, so a divergence keeps its own turn instead of being averaged "
+                "into its neighbours; a gap is a minute that asked nothing, a zero a turn "
+                "that recomputed everything. The dashed right axis is that share ema-smoothed "
+                "over the same minutes; its 30m reading lives on the Reuse card.",
                 TOKEN_COUNT_UNIT,
                 legend_stats=OVERVIEW_STATS,
             ),
             (splash.reused_tokens_per_request(), REUSED_PER_REQUEST_LEGEND),
-            interval=REUSE_TREND_INTERVAL,
+            interval=PER_MINUTE_INTERVAL,
         )
+        .line_interpolation(common.LineInterpolation.STEP_BEFORE)
         .with_target(
             query(
-                splash.prefix_reuse_share(),
-                REUSE_SHARE_LEGEND,
+                splash.smoothed_reuse_share(),
+                REUSE_SHARE_EMA_LEGEND,
                 "B",
-                interval=REUSE_TREND_INTERVAL,
+                interval=PER_MINUTE_INTERVAL,
             )
         )
-        .override_by_name(REUSE_SHARE_LEGEND, right_axis(units.PercentUnit, DASHED_LINE)),
+        .override_by_name(
+            REUSE_SHARE_EMA_LEGEND,
+            right_axis(units.PercentUnit, DASHED_LINE) + linear_interpolation(),
+        ),
         with_series(
             chart(
                 "Unified memory",

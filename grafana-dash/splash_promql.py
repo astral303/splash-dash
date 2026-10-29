@@ -21,6 +21,10 @@ BURST_WINDOW = f"[{BURST_INTERVAL_SECONDS}s]"
 # Exponential moving average weight for the smoothed throughput series.
 SMOOTHING_ALPHA = 0.2
 
+# The reuse share's own ema weight, heavier than the throughput one: the reading
+# has to survive the minutes that admitted no request at all.
+REUSE_SMOOTHING_ALPHA = 2.0
+
 # A single big reading answers "how have I been doing lately", so it is
 # amortized over a window that spans many requests rather than one burst.
 AMORTIZED_WINDOW_LABEL = "30m"
@@ -264,26 +268,37 @@ def prefix_reuse_share(window: str = AMORTIZED_WINDOW) -> str:
     return f"{reused} / ({reused} + {computed})"
 
 
-def reused_tokens_per_request(window: str = AMORTIZED_WINDOW) -> str:
+def reused_tokens_per_request(window: str = ONE_MINUTE) -> str:
     """Mean prefix tokens one request took from the cache, which does not grow
     just because more turns went through. The denominator is the engine's own
     per-request counter: `Engine.cpp` runs `++cacheHits; reusedTokens +=
     resumeBoundary` (or `++coldMisses`) once per admitted request, so
     `hits + cold_misses` is how many requests the numerator is summed over.
-    Measured here: ~97k tokens per request over 30m, where the same window's
-    tokens-per-minute reading ran to seven figures; over an hour the counter saw
-    11 admitted requests against 10 completed, the difference being a request
-    that did not finish. `clamp_min` keeps a window with no requests at zero
-    rather than a division by nothing. The window has to hold enough requests
-    to be a mean at all: measured over an hour at 1m steps, a 5m window saw
-    1.6 requests with 42 of 61 points empty, while a 30m window saw 11.3 with
-    one empty point, which is why it rides the amortized window."""
+
+    No `clamp_min` on purpose: a minute that admits no request evaluates to
+    `0/0` and is left out of the series, so a gap means "nothing was asked" while
+    a real `0` means the opposite -- a turn that recomputed everything. Measured
+    over 2h at a 1m step, 12 of 121 minutes carried requests, reading 182304 and
+    187712 tokens per request, and a fractional reading such as 72586.667 says
+    several requests shared that minute. One minute is the widest window that
+    keeps a divergence's own turn visible: anything wider averages it into the
+    turns beside it, which is the thing this chart is for."""
     reused = f"sum(increase({CACHE_REUSED_TOKENS_TOTAL}{window}))"
     admitted = (
         f"sum(increase({CACHE_HITS_TOTAL}{window}))"
         f" + sum(increase({CACHE_COLD_MISSES_TOTAL}{window}))"
     )
-    return f"{reused} / clamp_min({admitted}, 1)"
+    return f"{reused} / ({admitted})"
+
+
+def smoothed_reuse_share(window: str = ONE_MINUTE) -> str:
+    """The per-minute prefix share, smoothed into a line. Each minute's share
+    is the hit rate of however many turns that minute admitted, so raw it is
+    sparse and one turn dominates it; the ema keeps the reading while giving
+    it a line, and it does not soften what a divergence does: measured at a 1m
+    step over 2h it returns 71 points where the raw share had 18, and still
+    falls to 0.000 at a turn that recomputed the whole prompt."""
+    return carried(smoothed(prefix_reuse_share(window), REUSE_SMOOTHING_ALPHA))
 
 
 def _acceptance_ratio(aggregator: str, window: str = ACCEPTANCE_WINDOW) -> str:
