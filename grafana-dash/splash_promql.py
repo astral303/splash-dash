@@ -26,11 +26,6 @@ SMOOTHING_ALPHA = 0.2
 AMORTIZED_WINDOW_LABEL = "30m"
 AMORTIZED_WINDOW = f"[{AMORTIZED_WINDOW_LABEL}]"
 
-# Prefix reuse is counted per request, so a few minutes is wide enough for a
-# trend and narrow enough to show one divergence as the dip it is.
-REUSE_TREND_WINDOW_LABEL = "5m"
-REUSE_TREND_WINDOW = f"[{REUSE_TREND_WINDOW_LABEL}]"
-
 # Drafts arrive in bursts, so the acceptance ratio needs a shorter window.
 ACCEPTANCE_WINDOW_SECONDS = 10
 ACCEPTANCE_WINDOW = f"[{ACCEPTANCE_WINDOW_SECONDS}s]"
@@ -269,7 +264,7 @@ def prefix_reuse_share(window: str = AMORTIZED_WINDOW) -> str:
     return f"{reused} / ({reused} + {computed})"
 
 
-def reused_tokens_per_request(window: str = REUSE_TREND_WINDOW) -> str:
+def reused_tokens_per_request(window: str = AMORTIZED_WINDOW) -> str:
     """Mean prefix tokens one request took from the cache, which does not grow
     just because more turns went through. The denominator is the engine's own
     per-request counter: `Engine.cpp` runs `++cacheHits; reusedTokens +=
@@ -279,7 +274,10 @@ def reused_tokens_per_request(window: str = REUSE_TREND_WINDOW) -> str:
     tokens-per-minute reading ran to seven figures; over an hour the counter saw
     11 admitted requests against 10 completed, the difference being a request
     that did not finish. `clamp_min` keeps a window with no requests at zero
-    rather than a division by nothing."""
+    rather than a division by nothing. The window has to hold enough requests
+    to be a mean at all: measured over an hour at 1m steps, a 5m window saw
+    1.6 requests with 42 of 61 points empty, while a 30m window saw 11.3 with
+    one empty point, which is why it rides the amortized window."""
     reused = f"sum(increase({CACHE_REUSED_TOKENS_TOTAL}{window}))"
     admitted = (
         f"sum(increase({CACHE_HITS_TOTAL}{window}))"

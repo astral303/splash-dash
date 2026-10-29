@@ -124,6 +124,8 @@ SCHEDULER_INTERVAL = f"{splash.OCCUPANCY_WINDOW_SECONDS}s"
 # An amortized ratio's windows overlap on purpose: each step moves the same
 # wide window forward, which is what makes its trend readable.
 AMORTIZED_INTERVAL = "5m"
+# A 30m window stepped a minute apart: enough points that the trend can be read
+# as it moves, without re-evaluating that window more often than that.
 REUSE_TREND_INTERVAL = "1m"
 
 # Smoothed series are drawn dashed, and their legend names are shared with the
@@ -131,7 +133,7 @@ REUSE_TREND_INTERVAL = "1m"
 PREFILL_EMA_LEGEND = f"prefill (EMA {splash.SMOOTHING_ALPHA})"
 DECODE_EMA_LEGEND = f"decode (EMA {splash.SMOOTHING_ALPHA})"
 ACCEPTANCE_EMA_LEGEND = f"acceptance rate (EMA {splash.SMOOTHING_ALPHA})"
-REUSE_SHARE_LEGEND = f"reuse share ({splash.REUSE_TREND_WINDOW_LABEL})"
+REUSE_SHARE_LEGEND = f"reuse share ({splash.AMORTIZED_WINDOW_LABEL})"
 DASHED_LINE = common.LineStyle(fill="dash", dash=[10, 10])
 DOTTED_LINE = common.LineStyle(fill="dot", dash=[0, 10])
 # A tighter dot for the denial bars: at a 1m step each bar is narrow, and a
@@ -172,7 +174,7 @@ REUSED_TOKENS_LEGEND = f"reused ({PER_MINUTE_INTERVAL})"
 DEDUPLICATED_TOKENS_LEGEND = f"deduplicated kv tokens ({PER_MINUTE_INTERVAL})"
 # The mean rather than the running total: this legend names what the division
 # is over, since a bare `reused` would be read as a volume.
-REUSED_PER_REQUEST_LEGEND = f"reused per request ({splash.REUSE_TREND_WINDOW_LABEL})"
+REUSED_PER_REQUEST_LEGEND = f"reused per request ({splash.AMORTIZED_WINDOW_LABEL})"
 
 
 def query(
@@ -743,24 +745,26 @@ def overview_charts() -> list:
         with_series(
             chart(
                 "Prefix reuse",
-                "Mean prefix tokens one request took from the KV cache, over 5m. A "
+                "Mean prefix tokens one request took from the KV cache, over 30m. A "
                 "tokens-per-minute count grew with however many turns went through even "
                 "when every turn reused the same prefix, so the denominator is the "
                 "engine's own request counter -- `cache_hits` + `cache_cold_misses`, one "
-                "of which increments per admitted request. The dashed right axis is the "
-                "5m share of prompt tokens never recomputed; a prefix divergence -- a "
+                "of which increments per admitted request. The window spans ten or so "
+                "of those requests, which is what makes the value a mean rather than one "
+                "turn's carry. The dashed right axis is the "
+                "30m share of prompt tokens never recomputed; a prefix divergence -- a "
                 "changed system prompt or tool list -- drops the share and spikes prefill "
                 "together, which the request-level hit ratio cannot show because one cold "
                 "miss is one request in a hundred.",
                 TOKEN_COUNT_UNIT,
                 legend_stats=OVERVIEW_STATS,
             ),
-            (splash.reused_tokens_per_request(splash.REUSE_TREND_WINDOW), REUSED_PER_REQUEST_LEGEND),
+            (splash.reused_tokens_per_request(), REUSED_PER_REQUEST_LEGEND),
             interval=REUSE_TREND_INTERVAL,
         )
         .with_target(
             query(
-                splash.prefix_reuse_share(splash.REUSE_TREND_WINDOW),
+                splash.prefix_reuse_share(),
                 REUSE_SHARE_LEGEND,
                 "B",
                 interval=REUSE_TREND_INTERVAL,
