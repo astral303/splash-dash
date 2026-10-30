@@ -435,10 +435,10 @@ def right_axis(unit: str, line_style: common.LineStyle | None = None) -> list[da
 
 
 def stacked_group(group: str, fill_opacity: float) -> list[dashboard_model.DynamicConfigValue]:
-    """Join the matched fields into one named stack: only what the matcher selects
-    rides the stack, so a series on its own scale stays put, and the top edge of
-    the stack is the sum of its members -- for memory, the whole budget the server
-    sees at once instead of two levels compared by eye."""
+    """Join the matched fields into one named stack: only the fields the matcher
+    selects are stacked, so a series on its own scale stays put, and the top edge
+    of the stack is the sum of its members -- for memory, the whole budget the
+    server sees at once instead of two levels compared by eye."""
     return [
         dashboard_model.DynamicConfigValue(
             id_val="custom.stacking",
@@ -677,8 +677,8 @@ def overview_charts() -> list:
                 "Decode throughput & acceptance",
                 "Decode tokens per wall-clock second over 20s, drawn as steps because "
                 "each point summarises the window behind it; the dashed ema is the "
-                "trend, and acceptance rides its own right axis so a decode dip is "
-                "read against the drafting that caused it.",
+                "trend, and acceptance is drawn on its own right axis so a decode "
+                "dip is read against the drafting that caused it.",
                 TOKENS_PER_SECOND_UNIT,
                 legend_stats=OVERVIEW_STATS,
             ),

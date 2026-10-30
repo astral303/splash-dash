@@ -25,9 +25,10 @@ SMOOTHING_ALPHA = 0.2
 # has to survive the minutes that admitted no request at all.
 REUSE_SMOOTHING_ALPHA = 2.0
 
-# The ema's own sampling window, narrower than the bars it rides: one minute
-# per turn is enough for the bars, but the ema moves only when it is sampled
-# inside the turn, so it is evaluated over twenty seconds and stepped at twenty.
+# The ema's own sampling window, narrower than the one-minute windows the
+# bars are drawn from: one minute per turn is enough for the bars, but the ema
+# moves only when it is sampled inside the turn, so it is evaluated over twenty
+# seconds and stepped at twenty.
 # Twenty rather than ten: the share's two counters increment at different
 # moments, and a ten-second window caught only one side often enough to invent
 # extra dips -- measured over 2h as separate dip episodes, 6 at 10s against
