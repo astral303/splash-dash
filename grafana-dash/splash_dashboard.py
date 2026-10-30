@@ -124,6 +124,8 @@ SCHEDULER_INTERVAL = f"{splash.OCCUPANCY_WINDOW_SECONDS}s"
 # An amortized ratio's windows overlap on purpose: each step moves the same
 # wide window forward, which is what makes its trend readable.
 AMORTIZED_INTERVAL = "5m"
+# The reuse share's ema is stepped at its own 20s window, not at a minute.
+REUSE_EMA_INTERVAL = f"{splash.REUSE_EMA_WINDOW_SECONDS}s"
 
 # Smoothed series are drawn dashed, and their legend names are shared with the
 # field overrides that style them so label and style cannot drift apart.
@@ -172,6 +174,7 @@ DEDUPLICATED_TOKENS_LEGEND = f"deduplicated kv tokens ({PER_MINUTE_INTERVAL})"
 # The mean rather than the running total: this legend names what the division
 # is over, since a bare `reused` would be read as a volume.
 REUSED_PER_REQUEST_LEGEND = f"reused per request ({PER_MINUTE_INTERVAL})"
+REUSE_SHARE_LEGEND = f"reuse share ({PER_MINUTE_INTERVAL})"
 
 
 def query(
@@ -418,14 +421,17 @@ def filled(fill_opacity: float) -> list[dashboard_model.DynamicConfigValue]:
     return [dashboard_model.DynamicConfigValue(id_val="custom.fillOpacity", value=fill_opacity)]
 
 
-def right_axis(unit: str, line_style: common.LineStyle) -> list[dashboard_model.DynamicConfigValue]:
-    """A series measured on a different scale than the left axis: its own axis,
-    its own unit, and a pattern so it cannot be misread as the other series."""
-    return [
+def right_axis(unit: str, line_style: common.LineStyle | None = None) -> list[dashboard_model.DynamicConfigValue]:
+    """A series measured on a different scale than the left axis: its own axis and
+    unit, and a pattern only where it needs one to stop being read as its
+    neighbour -- the two shares here are told apart by the ema being dashed."""
+    properties = [
         dashboard_model.DynamicConfigValue(id_val="custom.axisPlacement", value=common.AxisPlacement.RIGHT),
         dashboard_model.DynamicConfigValue(id_val="unit", value=unit),
-        *line_pattern(line_style),
     ]
+    if line_style is not None:
+        properties += line_pattern(line_style)
+    return properties
 
 
 def stacked_group(group: str, fill_opacity: float) -> list[dashboard_model.DynamicConfigValue]:
@@ -749,12 +755,14 @@ def overview_charts() -> list:
                 "one of which increments per admitted request. One minute wide and drawn "
                 "as blocks, so a divergence keeps its own turn instead of being averaged "
                 "into its neighbours; a gap is a minute that asked nothing, a zero a turn "
-                "that recomputed everything. The dashed right axis is that share ema-smoothed "
-                "over the same minutes; its 30m reading lives on the Reuse card.",
+                "that recomputed everything. The right axis carries that share twice: as "
+                "one-minute blocks, and ema-smoothed over 20s windows so a divergence "
+                "starts at the turn it happened in; the 30m reading lives on the Reuse card.",
                 TOKEN_COUNT_UNIT,
                 legend_stats=OVERVIEW_STATS,
             ),
             (splash.reused_tokens_per_request(), REUSED_PER_REQUEST_LEGEND),
+            (splash.prefix_reuse_share(splash.ONE_MINUTE), REUSE_SHARE_LEGEND),
             interval=PER_MINUTE_INTERVAL,
         )
         .line_interpolation(common.LineInterpolation.STEP_BEFORE)
@@ -762,10 +770,11 @@ def overview_charts() -> list:
             query(
                 splash.smoothed_reuse_share(),
                 REUSE_SHARE_EMA_LEGEND,
-                "B",
-                interval=PER_MINUTE_INTERVAL,
+                "C",
+                interval=REUSE_EMA_INTERVAL,
             )
         )
+        .override_by_name(REUSE_SHARE_LEGEND, right_axis(units.PercentUnit))
         .override_by_name(
             REUSE_SHARE_EMA_LEGEND,
             right_axis(units.PercentUnit, DASHED_LINE) + linear_interpolation(),

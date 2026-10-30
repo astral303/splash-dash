@@ -25,6 +25,16 @@ SMOOTHING_ALPHA = 0.2
 # has to survive the minutes that admitted no request at all.
 REUSE_SMOOTHING_ALPHA = 2.0
 
+# The ema's own sampling window, narrower than the bars it rides: one minute
+# per turn is enough for the bars, but the ema moves only when it is sampled
+# inside the turn, so it is evaluated over twenty seconds and stepped at twenty.
+# Twenty rather than ten: the share's two counters increment at different
+# moments, and a ten-second window caught only one side often enough to invent
+# extra dips -- measured over 2h as separate dip episodes, 6 at 10s against
+# 2 at 20s, 3 at 30s, 2 at 1m.
+REUSE_EMA_WINDOW_SECONDS = 20
+REUSE_EMA_WINDOW = f"[{REUSE_EMA_WINDOW_SECONDS}s]"
+
 # A single big reading answers "how have I been doing lately", so it is
 # amortized over a window that spans many requests rather than one burst.
 AMORTIZED_WINDOW_LABEL = "30m"
@@ -291,13 +301,15 @@ def reused_tokens_per_request(window: str = ONE_MINUTE) -> str:
     return f"{reused} / ({admitted})"
 
 
-def smoothed_reuse_share(window: str = ONE_MINUTE) -> str:
-    """The per-minute prefix share, smoothed into a line. Each minute's share
-    is the hit rate of however many turns that minute admitted, so raw it is
-    sparse and one turn dominates it; the ema keeps the reading while giving
-    it a line, and it does not soften what a divergence does: measured at a 1m
-    step over 2h it returns 71 points where the raw share had 18, and still
-    falls to 0.000 at a turn that recomputed the whole prompt."""
+def smoothed_reuse_share(window: str = REUSE_EMA_WINDOW) -> str:
+    """The per-request prefix share, smoothed into a line that moves at the
+    turn rather than at the minute: 225 ema points over 2h against 75 at a
+    one-minute window, so a divergence starts where it happened instead of at
+    the minute that contains it. The share is a ratio of two counters that
+    increment at different moments -- `reusedTokens` at admission, the new
+    tokens through the prefill -- so a window too narrow to hold both reads 0
+    or 1 and invents a divergence: measured as separate dip episodes over 2h,
+    6 at 10s against 2 here, 3 at 30s, 2 at 1m."""
     return carried(smoothed(prefix_reuse_share(window), REUSE_SMOOTHING_ALPHA))
 
 
