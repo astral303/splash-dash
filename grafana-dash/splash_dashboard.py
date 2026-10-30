@@ -534,7 +534,7 @@ def overview_states_and_cards() -> list:
             sparkline=False,
             width=CARD_WIDTH_COMPACT,
             interval=AMORTIZED_INTERVAL,
-            description="prompt tokens taken from the KV cache rather than recomputed",
+            description="the share of prompt tokens that were cached",
         ),
         card(
             f"TTFT p99 ({splash.AMORTIZED_WINDOW_LABEL})",
@@ -755,7 +755,7 @@ def overview_charts() -> list:
                 "one of which increments per admitted request. One minute wide and drawn "
                 "as blocks, so a divergence keeps its own turn instead of being averaged "
                 "into its neighbours; a gap is a minute that asked nothing, a zero a turn "
-                "that recomputed everything. The right axis carries that share twice: as "
+                "that cached nothing. The right axis carries that share twice: as "
                 "one-minute blocks, and ema-smoothed over 20s windows so a divergence "
                 "starts at the turn it happened in; the 30m reading lives on the Reuse card.",
                 TOKEN_COUNT_UNIT,

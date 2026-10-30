@@ -267,11 +267,11 @@ def milliseconds_per_output_token() -> str:
 
 
 def prefix_reuse_share(window: str = AMORTIZED_WINDOW) -> str:
-    """The share of prompt tokens no prefill recomputed, summed over the
-    admissions the window holds. `requests_prompt_tokens_total` counts an
-    admission's whole prompt and `cache_reused_tokens_total` the cached prefix
-    inside it, both at one site in `completeAdmission`, so both sides of this
-    ratio move at admission.
+    """The share of a prompt's tokens that were cached: `cache_reused_tokens_total`
+    over `requests_prompt_tokens_total`, summed over the admissions the window
+    holds. `requests_prompt_tokens_total` counts an admission's whole prompt and
+    `cache_reused_tokens_total` the cached prefix inside it, both at one site in
+    `completeAdmission`, so both sides of this ratio move at admission.
 
     Measured over 4 admissions: 698,784 reused + 3,943 computed = 702,727
     prompt tokens, exact. That equality is what lets the ratio read off the
@@ -294,7 +294,7 @@ def reused_tokens_per_request(window: str = ONE_MINUTE) -> str:
 
     No `clamp_min` on purpose: a minute that admits no request evaluates to
     `0/0` and is left out of the series, so a gap means "nothing was asked" while
-    a real `0` means the opposite -- a turn that recomputed everything. Measured
+    a real `0` means the opposite -- a turn that cached nothing. Measured
     over 2h at a 1m step, 12 of 121 minutes carried requests, reading 182304 and
     187712 tokens per request, and a fractional reading such as 72586.667 says
     several requests shared that minute. One minute is the widest window that
