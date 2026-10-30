@@ -29,10 +29,11 @@ REUSE_SMOOTHING_ALPHA = 2.0
 # bars are drawn from: one minute per turn is enough for the bars, but the ema
 # moves only when it is sampled inside the turn, so it is evaluated over twenty
 # seconds and stepped at twenty.
-# Twenty rather than ten: the share's two counters increment at different
-# moments, and a ten-second window caught only one side often enough to invent
-# extra dips -- measured over 2h as separate dip episodes, 6 at 10s against
-# 2 at 20s, 3 at 30s, 2 at 1m.
+# Twenty rather than ten: measured over 2h as separate dip episodes, 6 at
+# 10s against 2 at 20s, 3 at 30s, 2 at 1m. Those dips came from the share's
+# old denominator, whose halves tick at admission and at prefill completion.
+# The current denominator ticks beside the numerator, so the dip counts need
+# re-measuring over post-restart history before this window narrows.
 REUSE_EMA_WINDOW_SECONDS = 20
 REUSE_EMA_WINDOW = f"[{REUSE_EMA_WINDOW_SECONDS}s]"
 
@@ -50,6 +51,7 @@ REQUESTS_SUBMITTED_TOTAL = "splash_requests_submitted_total"
 REQUESTS_COMPLETED_TOTAL = "splash_requests_completed_total"
 REQUESTS_FAILED_TOTAL = "splash_requests_failed_total"
 REQUESTS_CANCELLED_TOTAL = "splash_requests_cancelled_total"
+REQUESTS_PROMPT_TOKENS_TOTAL = "splash_requests_prompt_tokens_total"
 
 DECODE_OUTPUT_TOKENS_TOTAL = "splash_decode_output_tokens_total"
 DECODE_WALL_MILLISECONDS_TOTAL = "splash_decode_wall_milliseconds_total"
@@ -265,18 +267,22 @@ def milliseconds_per_output_token() -> str:
 
 
 def prefix_reuse_share(window: str = AMORTIZED_WINDOW) -> str:
-    """Token-level reuse instead of recompute: the engine accumulates the reused
-    prompt prefix (`cache_reused_tokens_total`) separately from the tokens it
-    actually prefilled (`prefill_input_tokens_total`), and those two are exactly
-    the `cached` and `new` of a turn's usage line, so their ratio is that turn's
-    hit rate summed over however many turns the window holds.
+    """The share of prompt tokens no prefill recomputed, summed over the
+    admissions the window holds. `requests_prompt_tokens_total` counts an
+    admission's whole prompt and `cache_reused_tokens_total` the cached prefix
+    inside it, both at one site in `completeAdmission`, so both sides of this
+    ratio move at admission.
 
-    Not built from `cache_hits_total`/`cache_cold_misses_total`: the engine
-    increments one of them once per prompt (Engine.cpp), so one prefix
-    divergence is one miss among a hundred hits and the ratio barely moves."""
+    Measured over 4 admissions: 698,784 reused + 3,943 computed = 702,727
+    prompt tokens, exact. That equality is what lets the ratio read off the
+    prompt counter instead of the sum of its halves.
+
+    Not built from `cache_hits_total`/`cache_cold_misses_total`: one of them
+    increments once per prompt, so one prefix divergence is one miss among a
+    hundred hits and the ratio barely moves."""
     reused = f"sum(increase({CACHE_REUSED_TOKENS_TOTAL}{window}))"
-    computed = f"sum(increase({PREFILL_INPUT_TOKENS_TOTAL}{window}))"
-    return f"{reused} / ({reused} + {computed})"
+    prompt = f"sum(increase({REQUESTS_PROMPT_TOKENS_TOTAL}{window}))"
+    return f"{reused} / {prompt}"
 
 
 def reused_tokens_per_request(window: str = ONE_MINUTE) -> str:
@@ -303,14 +309,15 @@ def reused_tokens_per_request(window: str = ONE_MINUTE) -> str:
 
 
 def smoothed_reuse_share(window: str = REUSE_EMA_WINDOW) -> str:
-    """The per-request prefix share, smoothed into a line that moves at the
+    """The per-admission prefix share, smoothed into a line that moves at the
     turn rather than at the minute: 225 ema points over 2h against 75 at a
     one-minute window, so a divergence starts where it happened instead of at
-    the minute that contains it. The share is a ratio of two counters that
-    increment at different moments -- `reusedTokens` at admission, the new
-    tokens through the prefill -- so a window too narrow to hold both reads 0
-    or 1 and invents a divergence: measured as separate dip episodes over 2h,
-    6 at 10s against 2 here, 3 at 30s, 2 at 1m."""
+    the minute that contains it.
+
+    The dip counts that chose the 20s window (6 at 10s, 2 at 20s, 3 at 30s,
+    2 at 1m over 2h) were measured against the share's old denominator, whose
+    two halves tick apart. They do not carry over to the current denominator;
+    this window needs its own measurement before it narrows."""
     return carried(smoothed(prefix_reuse_share(window), REUSE_SMOOTHING_ALPHA))
 
 
