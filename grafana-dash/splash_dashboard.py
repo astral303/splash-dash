@@ -435,9 +435,9 @@ def right_axis(unit: str, line_style: common.LineStyle | None = None) -> list[da
 
 
 def stacked_group(group: str, fill_opacity: float) -> list[dashboard_model.DynamicConfigValue]:
-    """Join the matched fields into one named stack: only the fields the matcher
-    selects are stacked, so a series on its own scale stays put, and the top edge
-    of the stack is the sum of its members -- for memory, the whole budget the
+    """Join the matched fields into one named stack. A field the matcher does
+    not select keeps its own axis and its own level; the top edge of the
+    stack is the sum of its members -- for memory, the whole budget the
     server sees at once instead of two levels compared by eye."""
     return [
         dashboard_model.DynamicConfigValue(
